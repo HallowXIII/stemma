@@ -20,7 +20,7 @@ import Stemma.Types
 paradigmView :: Built -> ItemId -> StageId -> Either [Text] [Text]
 paradigmView b i s = do
   (it, _) <- selected b i s
-  pname <- maybe (Left [i <> " has no paradigm"]) Right (itParadigm it)
+  pname <- maybe (Left [i <> " has no paradigm"]) Right (fst (paradigmHistory it))
   unlessPresent b i s
   let proj = bProject b
       active = fromMaybe pname (paradigmAt proj it s)
@@ -99,7 +99,7 @@ lossAt b it s = do
   previous <- reflexAt b p (itId it)
   if null (rxForms previous) then Nothing else
     if hasReflex b s (itId it) then Nothing else
-      Just $ case Map.lookup s (itFate it) of
+      Just $ case fateAt it s of
         Just Lost -> "(lost)"
         Just (ReplacedBy x) -> "(replaced by " <> x <> ")"
         Nothing -> "(absent)"

@@ -23,13 +23,12 @@ module Stemma.Types
   , AnalogyChange (..)
   , Fate (..)
   , Expect (..)
-  , Cite (..)
-  , citations
+  , Cite
   , Staged (..)
   , Gloss
-  , glossIn
-  , glossStages
-  , notesIn
+  , stagedIn
+  , stagedAll
+  , stagedStages
   , CatShift (..)
   , parseRulesRef
   , renderRulesRef
@@ -354,9 +353,9 @@ data Entry = Entry
   -- ^ Not a word on its own. Defaults to true for affixes, false otherwise.
   , enCells :: [(Text, CellOverride)]
   -- ^ Changes to the paradigm's cells for this entry, and cells of its own.
-  , enNotes :: Maybe Staged
+  , enNotes :: Maybe (Staged Text)
   -- ^ For every stage, or each from a stage on, down its own line.
-  , enProperties :: Map Text Staged
+  , enProperties :: Map Text (Staged Text)
   -- ^ Such as gender: over the paradigm's (see 'pdProperties').
   , enDerivatives :: [Entry]
   , enEvents :: [Event]
@@ -499,58 +498,54 @@ eventKindName = \case
 -- | The cell an entry with a paradigm is cited by, as a headword: one for
 -- every stage, or one from each of some stages on. 'Nothing' is the bare
 -- form.
-data Cite = CiteAlways (Maybe Text) | CiteFrom (Map StageId (Maybe Text))
+type Cite = Staged (Maybe Text)
+
+-- | An attribute of an item: one value for every stage, or one from each
+-- of some stages on, each in force down its own line, in the order
+-- written. A gloss, a note, a property's value, a category, the cell an
+-- entry is cited by, the paradigm it has.
+data Staged a = Always a | Since [(StageId, a)]
   deriving (Show)
 
--- | The citation in force at a stage, given the stages on the path back to
--- the root, nearest first.
-citations :: Cite -> [StageId] -> Maybe (Maybe Text)
-citations (CiteAlways c) _ = Just c
-citations (CiteFrom m) path = case [c | s <- path, Just c <- [Map.lookup s m]] of
-  c : _ -> Just c
+-- | What an entry means.
+type Gloss = Staged Text
+
+-- | The value in force at a stage, given the stages on the path back to
+-- the root, nearest first: the one given at the nearest stage, and the
+-- last written, if several share a stage.
+stagedIn :: Staged a -> [StageId] -> Maybe a
+stagedIn (Always v) _ = Just v
+stagedIn (Since vs) path = case [v | s <- path, v <- reverse [v | (s', v) <- vs, s' == s]] of
+  v : _ -> Just v
   [] -> Nothing
 
--- | YAML reads a bare @~@ as null: the bare form.
-instance FromJSON Cite where
-  parseJSON = \case
-    Object o -> CiteFrom . Map.fromList <$> traverse (\(k, v) -> (Key.toText k,) <$> cell v) (KM.toList o)
-    v -> CiteAlways <$> cell v
-    where
-      cell Null = pure Nothing
-      cell v = Just <$> name "cell name" v
+-- | For attributes that add up rather than replace each other, as notes
+-- do: every value on the path back to the root (given nearest first),
+-- root first.
+stagedAll :: Staged a -> [StageId] -> [(Maybe StageId, a)]
+stagedAll (Always v) _ = [(Nothing, v)]
+stagedAll (Since vs) path = [(Just s, v) | s <- reverse path, (s', v) <- vs, s' == s]
 
--- | A text for every stage, or one from each of some stages on, each in
--- force down its own line: a gloss, a property's value, a note.
-data Staged = Always Text | From (Map StageId Text)
-  deriving (Show)
+-- | The stages an attribute names.
+stagedStages :: Staged a -> [StageId]
+stagedStages = \case
+  Always _ -> []
+  Since vs -> map fst vs
 
--- | What an entry means, as for a citation.
-type Gloss = Staged
+-- | A value, or an object from stages to values.
+staged :: (Value -> Parser a) -> Value -> Parser (Staged a)
+staged one = \case
+  Object o -> Since . Map.toList . Map.fromList <$> traverse (\(k, v) -> (Key.toText k,) <$> one v) (KM.toList o)
+  v -> Always <$> one v
 
--- | The text in force at a stage, given the stages on the path back to the
--- root, nearest first.
-glossIn :: Staged -> [StageId] -> Maybe Text
-glossIn (Always g) _ = Just g
-glossIn (From m) path = case [g | s <- path, Just g <- [Map.lookup s m]] of
-  g : _ -> Just g
-  [] -> Nothing
+instance FromJSON (Staged Text) where
+  parseJSON = staged (name "text")
 
--- | The stages a text names.
-glossStages :: Maybe Staged -> [StageId]
-glossStages = \case
-  Just (From m) -> Map.keys m
-  _ -> []
-
--- | Notes add up rather than replace each other: every note on the path
--- back to the root (given nearest first) is in force, root first.
-notesIn :: Staged -> [StageId] -> [(Maybe StageId, Text)]
-notesIn (Always t) _ = [(Nothing, t)]
-notesIn (From m) path = [(Just s, t) | s <- reverse path, Just t <- [Map.lookup s m]]
-
-instance FromJSON Staged where
-  parseJSON = \case
-    Object o -> From . Map.fromList <$> traverse (\(k, v) -> (Key.toText k,) <$> name "text" v) (KM.toList o)
-    v -> Always <$> name "text" v
+-- | A cell to cite by. YAML reads a bare @~@ as null: the bare form.
+instance FromJSON (Staged (Maybe Text)) where
+  parseJSON = staged $ \case
+    Null -> pure Nothing
+    v -> Just <$> name "cell name" v
 
 data Fate = Lost | ReplacedBy ItemId
   deriving (Show)
