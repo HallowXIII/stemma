@@ -17,7 +17,7 @@ import Stemma.Types
 -- on the path back to the root (the last one written, if several share a
 -- stage).
 categoryAt :: Project -> Item -> StageId -> Maybe Text
-categoryAt proj it s = categoryIn (famStages (prFamily proj)) (itCategory it) s
+categoryAt proj it s = stagedIn (itCategory it) (ancestorsOrSelf (famStages (prFamily proj)) s)
 
 data Shift = Shift
   { shItem :: ItemId
@@ -44,9 +44,8 @@ findShifts proj fromPat toPat =
   where
     stages = famStages (prFamily proj)
     leaves = [s | (s, st) <- Map.toList stages, stCurrent st]
-    fromBase it = case itBuild it of
-      BSource (SBase b) -> baseAt it [b]
-      BSource (SCell b c) -> baseAt it [b <> "." <> c, b]
+    fromBase it = case itFormed it of
+      Joined [Whole b] -> baseAt it [b]
       _ -> []
     baseAt it bs = take 1
       [ (t, itStage it, Just b)

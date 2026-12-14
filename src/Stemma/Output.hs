@@ -124,7 +124,7 @@ itemJson b it = do
   let render n = either (\e -> Left [itId it <> ": " <> e]) (Right . toJSON . map runJson) (renderNotes b n)
   notes <- forM (itNotes it) $ \case
     Always n -> render n
-    From m -> object <$> forM (Map.toList m) (\(s, n) -> (Key.fromText s .=) <$> render n)
+    Since ns -> object <$> forM ns (\(s, n) -> (Key.fromText s .=) <$> render n)
   pure . (it,) $ sparse
     [ "kind" .=? Just (kindName (itKind it))
     , "bound" .=? (if itBound it then Just True else Nothing)
@@ -133,8 +133,8 @@ itemJson b it = do
     , "formed" .=? Just (itStage it)
     , "source" .=? sourceText proj it
     , "cells" .=? nonEmpty (itCells it)
-    , "paradigm" .=? itParadigm it
-    , "repatterns" .=? nonEmpty [object ["at" .= s, "paradigm" .= p] | (s, p) <- itRepatterns it]
+    , "paradigm" .=? fst (paradigmHistory it)
+    , "repatterns" .=? nonEmpty [object ["at" .= s, "paradigm" .= p] | (s, p) <- snd (paradigmHistory it)]
     , "cite" .=? cite
     , "properties" .=? properties
     , "allomorphs" .=? allomorphs
@@ -142,8 +142,8 @@ itemJson b it = do
     , "variant_of" .=? fmap fst variant
     , "variant" .=? fmap snd variant
     , "notes" .=? notes
-    , "category" .=? nonEmpty [object ["at" .= csAt c, "is" .= csIs c] | c <- itCategory it]
-    , "fate" .=? (if Map.null (itFate it) then Nothing else Just (Map.map fateJson (itFate it)))
+    , "category" .=? nonEmpty [object ["at" .= s, "is" .= t] | Since cs <- [itCategory it], (s, t) <- cs]
+    , "fate" .=? (if Map.null (itemFates it) then Nothing else Just (Map.map fateJson (itemFates it)))
     , "reflexes" .=? Just (object
         [ Key.fromText s .= r
         | (s, r) <- Map.toList reflexes
@@ -157,7 +157,8 @@ itemJson b it = do
       [ (s, reflexJson s) | s <- bStageOrder b
       , Map.member (itId it) (regularAt s) || Map.member (itId it) (actualAt s) ]
     -- The item a cell continues, at each stage where it does.
-    continues = [Key.fromText s .= x | Event {evAt = s, evKind = Continue x} <- itEvents it]
+    continues = [ Key.fromText s .= x
+                | (s, Passage {psRegular = Just Sourced {soFrom = Taken x}}) <- Map.toList (itPassages it) ]
     parentOf s = Map.lookup s (famStages (prFamily proj)) >>= stParent
     -- The item an entry with cells is cited by, at the stages where that
     -- changes, as for reflexes.
@@ -189,7 +190,7 @@ itemJson b it = do
         [ Key.fromText s .= [ sparse
             [ "after" .=? (case c of Just (After gs) -> Just gs; _ -> Nothing)
             , "before" .=? (case c of Just (Before gs) -> Just gs; _ -> Nothing)
-            , "form" .=? (case itBuild (prItems proj Map.! x) of BForm t -> Just t; _ -> Nothing) ]
+            , "form" .=? (case itFormed (prItems proj Map.! x) of Written t -> Just t; _ -> Nothing) ]
           | (c, x) <- als ]
         | (s, als) <- Map.toList (itAllomorphs it) ])
     regularAt s = fromMaybe Map.empty (Map.lookup s (bRegular b))
@@ -264,17 +265,15 @@ kindName = \case
 
 -- | How an item is built. A stem given to cells is shown as written.
 sourceText :: Project -> Item -> Maybe Text
-sourceText proj it = case itBuild it of
-  BForm _ -> Nothing
-  BSource s -> Just $ case s of
-    SBase x -> x
-    SMorph x ps -> T.intercalate " + " [case p of PBase -> base x; PAffix a -> a | p <- ps]
-    SCell x c -> x <> "." <> c
-    SCompound xs -> T.intercalate " + " xs
-    SLoan st x _ -> x <> " (loan from " <> st <> ")"
+sourceText proj it = case itFormed it of
+  Joined ps -> Just (T.intercalate " + " [case p of Whole x -> part x; Stem t -> t | p <- ps])
+  Loaned st x _ -> Just (x <> " (loan from " <> st <> ")")
+  Taken x -> Just x
+  Written _ -> Nothing
+  NoForm -> Nothing
   where
-    base x = case Map.lookup x (prItems proj) of
-      Just b | itInternal b, BForm t <- itBuild b -> t
+    part x = case Map.lookup x (prItems proj) of
+      Just b | itInternal b, Written t <- itFormed b -> t
       _ -> x
 
 -- | One line per item and stage: @id, stage, spelled, phonemic@.
@@ -371,7 +370,7 @@ pinnedForms b = Set.fromList $
   ++ [ (rfStage, rfItem)
      | it <- items
      , Just ns <- [itNotes it]
-     , n <- case ns of Always t -> [t]; From m -> Map.elems m
+     , n <- case ns of Always t -> [t]; Since ts -> map snd ts
      , Right runs <- [renderNotes b n]
      , RForm {..} <- runs ]
   where

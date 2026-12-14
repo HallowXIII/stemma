@@ -3,11 +3,12 @@
 -- Stages are processed parents first (and loan donors before recipients).
 -- At each stage:
 --
--- 1. Every item present at the parent stage (and not lost here) has the
---    events dated to this stage applied to its parent-stage form. This is
---    the stage's /input/.
+-- 1. Every item present at the parent stage (and not lost here) enters
+--    by its 'Passage' for this stage, if it has one: its source gives the
+--    form, in place of the parent's, and its alters change it. This is the
+--    stage's /input/.
 -- 2. The stage's rules run on all inputs in one batch.
--- 3. @irregular@ events override the rule output.
+-- 3. A passage's @psSet@ overrides the rule output.
 -- 4. Items coined at this stage are built from the stage's final forms.
 --
 -- A form joined from parts goes through the morphophonology of the stage
@@ -36,7 +37,8 @@ import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Map.Lazy qualified as LMap
 import Data.List (intercalate, isPrefixOf, nub, partition, tails)
-import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
+import Data.Foldable (toList)
+import Data.Maybe (fromMaybe, isJust, listToMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -119,7 +121,8 @@ inlineRules engine proj = case (texts, engineInline engine) of
     ([], rs) -> Right (Map.fromList rs)
     (errs, _) -> Left errs
   where
-    texts = nub [t | it <- Map.elems (prItems proj), Event {evKind = Analogy (ByRule t) _} <- itEvents it]
+    texts = nub [ t | it <- Map.elems (prItems proj), ps <- Map.elems (itPassages it)
+                    , Alter (ByRule t) _ <- psAlter ps ]
     compiled compile t = either (\e -> Left ("analogy rule " <> T.strip t <> ": " <> e)) (Right . (t,)) (compile t)
 
 -- | Parents first, and loan donors before recipients.
@@ -130,9 +133,9 @@ stageOrder proj = go [] Set.empty (prStageOrder proj)
     deps s =
       maybeToList (Map.lookup s stages >>= stParent)
         ++ [ d | it <- Map.elems (prItems proj)
-               , Event {evAt, evKind = Loan d _ _} <- itEvents it, evAt == s ]
+               , Just Sourced {soFrom = Loaned d _ _} <- [Map.lookup s (itPassages it) >>= psSource] ]
         ++ [ d | it <- Map.elems (prItems proj), itStage it == s
-               , BSource (SLoan d _ _) <- [itBuild it] ]
+               , Loaned d _ _ <- [itFormed it] ]
     go done _ [] = Right (reverse done)
     go done visiting (s : rest)
       | s `elem` done = go done visiting rest
@@ -168,11 +171,26 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
       Nothing -> T.filter (`notElem` ("*-" :: String))
       Just b -> T.replace "-" b . T.filter (/= '*')
 
-    -- The regular run ignores events, but not continuations: a cell that
-    -- continues another is the same word, under a new paradigm.
-    eventsAt s it = [ev | ev <- itEvents it, evAt ev == s, mode == Actual || isContinue ev]
+    -- The regular run has no events and no fates, but it has
+    -- continuations: a cell that continues another is the same word, under
+    -- a new paradigm.
+    passageAt s it = Map.lookup s (itPassages it)
+    sourceAt s it = passageAt s it >>= if mode == Actual then psSource else psRegular
+    altersAt s it = if mode == Actual then maybe [] psAlter (passageAt s it) else []
+    setAt s it = if mode == Actual then passageAt s it >>= psSet else Nothing
 
-    lostAt s it = mode == Actual && Map.member s (itFate it)
+    lostAt s it = case sourceAt s it of
+      Just Sourced {soFrom = NoForm} -> True
+      _ -> False
+    -- Does the item enter s with a form of its own, joined or taken there?
+    givenAt s it = case soFrom <$> sourceAt s it of
+      Just (Joined _) -> True
+      Just (Taken _) -> True
+      _ -> False
+    builtAt s it = case soFrom <$> sourceAt s it of
+      Just (Joined _) -> True
+      _ -> False
+    written it = case itFormed it of Written _ -> True; _ -> False
 
     stepStage (Left e) _ = pure (Left e)
     stepStage (Right (results, warns)) s = do
@@ -190,11 +208,10 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
               [ (i, it, f, Inherited) | (i, rx) <- Map.toList prev, f : _ <- [rxForms rx]
                         , Just it <- [Map.lookup i items], not (lostAt s it) ]
                 ++ [ (itId it, it, [], Coined) | it <- Map.elems items, joinedEntering s it || returning prev s it ]
-        loanForms <- donorForms results s [(i, it) | (i, it, _, _) <- survivors]
+        loanForms <- donorForms results s [it | (_, it, _, _) <- survivors]
         let inputs :: LMap.Map ItemId (Either Text (Form, [Text], Origin))
             inputs = LMap.fromList
-              [ (i, withItem i (foldl' (applyEvent s it loanForms inputs prev) (Right (f, [], origin))
-                                       (zip [0 ..] (inputEvents s it))))
+              [ (i, withItem i (enter s it loanForms inputs prev f origin))
               | (i, it, f, origin) <- survivors ]
         joined <- case partitionEithers [ (,) i <$> v | (i, v) <- LMap.toList inputs ] of
           (errs@(_ : _), _) -> pure (Left errs)
@@ -216,23 +233,19 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
                               | mode == Actual, Nothing <- [Map.lookup s stages >>= stRules] ]
                 fmap (fmap (fmap ((noRules ++ ws) ++))) (coin results s res)
 
-    inputEvents s it = [ev | ev <- eventsAt s it, not (isIrregular ev)]
-    -- An item formed at s that a rebuild there joins from the forms
-    -- entering s (a cell that a later paradigm adds), rather than one
-    -- coined from s's final forms. Only in the actual run: without events,
-    -- it is coined.
+    -- An item formed at s that enters s by a source of its own, from the
+    -- forms entering s (a cell that a later paradigm adds), rather than
+    -- one coined from s's final forms. In the regular run only a
+    -- continuation does; without one, the item is coined.
     joinedEntering s it =
-      itStage it == s && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it)
+      itStage it == s && givenAt s it
         && maybe False (const True) (Map.lookup s stages >>= stParent)
-    isIrregular ev = case evKind ev of Irregular {} -> True; _ -> False
     -- A cell lost above, joined again here because the paradigm in force
     -- has it, or joined here on another line than where it is formed.
     returning prev s it =
       itStage it /= s && (itKind it == KCell || isAncestorOrSelf stages (itStage it) s)
         && not (Map.member (itId it) prev)
-        && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it) && not (lostAt s it)
-    isRebuild ev = case evKind ev of Rebuild {} -> True; Reform -> True; _ -> False
-    isContinue ev = case evKind ev of Continue {} -> True; _ -> False
+        && givenAt s it
 
     -- Items rebuilt from parts at s are joined from the forms entering s,
     -- so they go through the morphophonology of its parent p. A written
@@ -240,8 +253,7 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
     rejoin p s ok = case morphophonologyOf p of
       Nothing -> pure (Right ok)
       Just r -> do
-        let rebuilt i = let it = items Map.! i in
-              any isRebuild (inputEvents s it) && case itBuild it of BSource _ -> True; BForm _ -> False
+        let rebuilt i = let it = items Map.! i in builtAt s it && not (written it)
         evos <- rulesApply r [f | (i, (f, _, _)) <- ok, rebuilt i]
         pure $ case partitionEithers (attach rebuilt ok evos) of
           ([], ok') -> Right ok'
@@ -271,27 +283,26 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
                : attach rest others
         attach ((False, evo) : rest) mevos = evo : attach rest mevos
         attach [] _ = []
-        isJoined i origin = origin /= Borrowed && case itBuild (items Map.! i) of
-          BSource SLoan {} -> False
-          BSource _ -> True
-          BForm _ -> False
+        isJoined i origin = origin /= Borrowed && case itFormed (items Map.! i) of
+          Joined _ -> True
+          _ -> False
 
     withItem i = either (Left . ((i <> ": ") <>)) Right
 
-    -- A source joined from the forms of stage s, choosing allomorphs; also
-    -- the choices made.
-    joinFrom s bound look src = do
-      ids <- sourceParts src
-      forms <- traverse look ids
-      (forms', chosen) <- chooseAllomorphs proj s look (zip (map Just ids) forms)
-      pure (joinParts proj bound forms', chosen)
+    -- Pieces joined from the forms of stage s, choosing allomorphs; also
+    -- the choices made. A stem is as written, in the graphemes of stage w.
+    joinFrom s w bound look pieces = do
+      slots <- forM pieces $ \case
+        Whole x -> (Just x,) <$> look x
+        Stem t -> (Nothing,) <$> tokeniseAt w t
+      (forms, chosen) <- chooseAllomorphs proj s look slots
+      pure (joinParts proj bound forms, chosen)
 
-    -- Donor forms for loan events at this stage, adapted if requested.
-    donorForms results s survivors = fmap Map.fromList $ fmap concat $
-      forM survivors $ \(i, it) -> forM [ (k, ev) | (k, ev) <- zip [0 :: Int ..] (inputEvents s it) ] $ \(k, ev) ->
-        case evKind ev of
-          Loan from donorId adapt -> ((i, k),) . fmap snd3 <$> borrow results from (fromMaybe i donorId) adapt
-          _ -> pure ((i, k), Right [])
+    -- Donor forms for the items that enter this stage as loans, adapted
+    -- if requested.
+    donorForms results s survivors = fmap Map.fromList $ sequence
+      [ (itId it,) . fmap snd3 <$> borrow results from donor adapt
+      | it <- survivors, Just Sourced {soFrom = Loaned from donor adapt} <- [sourceAt s it] ]
 
     -- A donor's form at the end of a stage, run through the adaptation
     -- rules if given: the donor's form, the result, and the adaptation's
@@ -308,49 +319,43 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
             _ -> Left "loan: adaptation deleted the word"
     snd3 (_, b, _) = b
 
-    applyEvent s it loanForms inputs prev acc (k, ev) = do
-      (f, descs, origin) <- acc
-      case evKind ev of
-        Analogy (ByRule t) model -> case Map.lookup t inline of
-          Nothing -> Left ("analogy: rule not compiled: " <> T.strip t)
-          Just apply -> case apply f of
-            [] -> Left ("analogy: the rule " <> T.strip t <> " deleted the form")
-            f' : _ -> pure (f', descs ++ ["analogy (" <> T.strip t <> ")" <> maybe "" (" after " <>) model], origin)
-        Analogy (Replace repl) model -> do
-          -- A replacement may be written with spaces between its graphemes.
-          table <- forM repl $ \(from, to) -> do
-            g <- tokeniseAt s from
-            case g of
-              [x] -> (x,) . concat <$> traverse (tokeniseAt s) (T.words to)
-              _ -> Left ("analogy: " <> from <> " is not one grapheme at " <> s
-                         <> "; replace maps single graphemes")
-          let f' = concatMap (\g -> fromMaybe [g] (lookup g table)) f
-          pure (f', descs ++ ["analogy" <> maybe "" (" after " <>) model], origin)
-        Reform -> do
-          src <- case itBuild it of
-            BSource src -> Right src
-            BForm _ -> Left "reform: item has no source to rebuild from"
-          (f', chosen) <- joinFrom parent (itBound it) (entering "reform") src
-          pure (f', descs ++ ["re-formed"] ++ chosen, origin)
-        Rebuild stem base parts desc -> do
-          baseForm <- maybe (entering "repattern" base) (tokeniseAt s) stem
-          slots <- forM parts (\case
-            PBase -> Right (maybe (Just base) (const Nothing) stem, baseForm)
-            PAffix a -> (Just a,) <$> entering "repattern" a)
-          (fs, chosen) <- chooseAllomorphs proj parent (entering "repattern") slots
-          pure (joinParts proj (itBound it) fs, descs ++ [desc] ++ chosen, origin)
-        -- The form carries over as it is: it was joined, and went through
-        -- morphophonology, as the cell it continues.
-        Continue from -> do
-          g <- entering "continues" from
-          pure (g, descs ++ ["continues " <> from], origin)
-        Repattern {} -> pure (f, descs, origin)
-        Loan from _ _ -> do
-          f' <- fromMaybe (Left "loan: missing donor") (Map.lookup (itId it, k) loanForms)
-          pure (f', descs ++ ["borrowed from " <> from], Borrowed)
-        Irregular {} -> pure (f, descs, origin)
+    -- The form an item enters stage s with: from its source there, or
+    -- else the parent's (f), and then through its alters.
+    enter s it loanForms inputs prev f origin = do
+      (f1, descs, origin') <- case sourceAt s it of
+        Nothing -> pure (f, [], origin)
+        Just (Sourced from kind label) -> case from of
+          Joined pieces -> do
+            (f', chosen) <- joinFrom parent s (itBound it) (entering kind) pieces
+            pure (f', toList label ++ chosen, origin)
+          -- The form carries over as it is: it was joined, and went
+          -- through morphophonology, as the cell it continues.
+          Taken x -> (, toList label, origin) <$> entering kind x
+          Loaned {} -> do
+            f' <- fromMaybe (Left "loan: missing donor") (Map.lookup (itId it) loanForms)
+            pure (f', toList label, Borrowed)
+          Written t -> (, toList label, origin) <$> tokeniseAt s t
+          NoForm -> pure (f, [], origin)
+      (f2, altered) <- foldM alter (f1, []) (altersAt s it)
+      pure (f2, superseded ++ descs ++ altered, origin')
       where
-        -- Events join from the forms entering this stage, which are the
+        superseded = if mode == Actual then maybe [] psSuperseded (passageAt s it) else []
+        alter (g, ds) (Alter change model) = case change of
+          ByRule t -> case Map.lookup t inline of
+            Nothing -> Left ("analogy: rule not compiled: " <> T.strip t)
+            Just apply -> case apply g of
+              [] -> Left ("analogy: the rule " <> T.strip t <> " deleted the form")
+              g' : _ -> pure (g', ds ++ ["analogy (" <> T.strip t <> ")" <> maybe "" (" after " <>) model])
+          Replace repl -> do
+            -- A replacement may be written with spaces between its graphemes.
+            table <- forM repl $ \(from, to) -> do
+              x <- tokeniseAt s from
+              case x of
+                [y] -> (y,) . concat <$> traverse (tokeniseAt s) (T.words to)
+                _ -> Left ("analogy: " <> from <> " is not one grapheme at " <> s
+                           <> "; replace maps single graphemes")
+            pure (concatMap (\y -> fromMaybe [y] (lookup y table)) g, ds ++ ["analogy" <> maybe "" (" after " <>) model])
+        -- Sources join from the forms entering this stage, which are the
         -- parent's, so the parent's allomorphs are in force.
         parent = fromMaybe s (Map.lookup s stages >>= stParent)
         -- Forms entering this stage, after their own events. An item lost
@@ -363,11 +368,10 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
 
     inheritedReflex s (i, (inp, descs, origin)) evo = do
       let it = items Map.! i
-          irregulars = [(form, reason) | Event {evKind = Irregular form reason} <- eventsAt s it]
           outs = evoOutputs evo
-      (forms, descs') <- case irregulars of
-        [] -> Right (outs, descs)
-        (form, reason) : _ -> do
+      (forms, descs') <- case setAt s it of
+        Nothing -> Right (outs, descs)
+        Just (form, reason) -> do
           f <- withItem i (tokeniseAt s form)
           Right ([f], descs ++ ["irregular" <> maybe "" (": " <>) reason])
       let warns =
@@ -384,14 +388,20 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
     coin :: Map StageId StageResults -> StageId -> StageResults -> IO (Either [Text] (StageResults, [Text]))
     coin results s available = do
       loans <- Map.fromList <$> sequence
-        [ (itId it,) <$> borrow results from x adapt | it <- here, BSource (SLoan from x adapt) <- [itBuild it] ]
+        [ (itId it,) <$> borrow results from x adapt | it <- here, Loaned from x adapt <- [itFormed it] ]
       go loans available here
       where
         here = [it | it <- Map.elems items, itStage it == s, not (joinedEntering s it)]
         hereIds = Set.fromList (map itId here)
         ignored =
           [ itId it <> ": events at " <> s <> " are ignored, since it is formed there"
-          | mode == Actual, it <- here, any ((== s) . evAt) (itEvents it) ]
+          | mode == Actual, it <- here, Just ps <- [Map.lookup s (itPassages it)], eventful ps ]
+        -- Is there anything but a fate?
+        eventful ps = not (null (psSuperseded ps) && null (psAlter ps)) || isJust (psSet ps) || isJust (psRegular ps)
+          || case psSource ps of
+               Just Sourced {soFrom = NoForm} -> False
+               Just _ -> True
+               Nothing -> False
 
         go _ done [] = pure (Right (done, ignored ++ joinWarnings done))
         go loans done todo = do
@@ -414,12 +424,14 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
 
         -- The form, the allomorphs chosen (or the adaptation applied), its
         -- origin, and whether it was joined from parts.
-        coinOne loans done it = case itBuild it of
-          BForm t -> (,[],Coined,False) <$> tokeniseAt s t
-          BSource (SLoan _ _ adapt) -> do
+        coinOne loans done it = case itFormed it of
+          Written t -> (,[],Coined,False) <$> tokeniseAt s t
+          Loaned _ _ adapt -> do
             (_, f, _) <- fromMaybe (Left "loan: missing donor") (Map.lookup (itId it) loans)
             Right (f, ["adapted by " <> renderRulesRef r | Just r <- [adapt]], Borrowed, False)
-          BSource src -> (\(f, chosen) -> (f, chosen, Coined, True)) <$> joinFrom s (itBound it) (lookupForm done) src
+          Joined pieces -> (\(f, chosen) -> (f, chosen, Coined, True)) <$> joinFrom s s (itBound it) (lookupForm done) pieces
+          Taken x -> (,[],Coined,False) <$> lookupForm done x
+          NoForm -> Left ("has no form at " <> s)
 
         -- Joined forms go through the stage's morphophonology.
         joinCoined loans built = do
@@ -433,8 +445,8 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
         -- An adapted loan shows the donor's form as its input, and the
         -- adaptation's steps.
         attach loans ((i, (f, chosen, origin, _)) : rest) evos =
-          let adapted = case (itBuild (items Map.! i), Map.lookup i loans) of
-                (BSource (SLoan _ _ (Just _)), Just (Right (d, _, steps))) -> Reflex (Just d) [f] [f] steps
+          let adapted = case (itFormed (items Map.! i), Map.lookup i loans) of
+                (Loaned _ _ (Just _), Just (Right (d, _, steps))) -> Reflex (Just d) [f] [f] steps
                 _ -> Reflex Nothing [f] [f] []
           in (i, adapted chosen origin) : attach loans rest evos
         attach _ [] _ = []
@@ -446,15 +458,6 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
               ++ [ i <> " at " <> s <> ": deleted by the morphophonology" | null (rxForms rx) ]
           | mode == Actual, it <- here, let i = itId it
           , Just rx <- [Map.lookup i done], Just _ <- [rxInput rx] ]
-
--- | The items a source is joined from, in order.
-sourceParts :: Source -> Either Text [ItemId]
-sourceParts = \case
-  SBase b -> Right [b]
-  SMorph b ps -> Right [case p of PBase -> b; PAffix a -> a | p <- ps]
-  SCell b c -> Right [b <> "." <> c]
-  SCompound xs -> Right xs
-  SLoan {} -> Left "a loan source cannot be rebuilt"
 
 -- | The allomorphs of an item in force in a form joined from the forms of
 -- a stage: those given at the nearest stage on the path back to the root.
@@ -548,17 +551,14 @@ allomorphWarnings b =
     items = Map.elems (prItems proj)
     affixes = [it | it <- items, not (Map.null (itAllomorphs it))]
     parentOf s = Map.lookup s (famStages (prFamily proj)) >>= stParent
-    sourceOf it = [ps | BSource src <- [itBuild it], Right ps <- [sourceParts src]]
+    joined from = [[x | Whole x <- ps] | Joined ps <- [from]]
     -- The items joined from each stage's forms: by items formed there, and
     -- by events at the stages below it.
     joinedFrom = Map.fromListWith (++) $
-      [(itStage it, ps) | it <- items, ps <- sourceOf it]
+      [(itStage it, ps) | it <- items, ps <- joined (itFormed it)]
         ++ [ (p, ps)
-           | it <- items, Event {evAt, evKind} <- itEvents it, Just p <- [parentOf evAt]
-           , ps <- case evKind of
-               Reform -> sourceOf it
-               Rebuild _ _ parts _ -> [[a | PAffix a <- parts]]
-               _ -> [] ]
+           | it <- items, (s, Passage {psSource = Just so}) <- Map.toList (itPassages it)
+           , Just p <- [parentOf s], ps <- joined (soFrom so) ]
     inventory s = Set.fromList (concat [concat (rxForms rx) | rx <-maybe [] Map.elems (Map.lookup s (bActual b))])
 
 -- | Concatenate the parts of a built form. With a boundary symbol, the
@@ -710,5 +710,5 @@ boundaryWarnings proj rules = case famBoundary (prFamily proj) of
       ++
     [ itId it <> ": bound, but its form has no - to mark where it attaches"
     | it <- Map.elems (prItems proj), itBound it
-    , BForm t <- [itBuild it]
+    , Written t <- [itFormed it]
     , not (T.null (T.filter (/= '*') t)), not ("-" `T.isInfixOf` t) ]

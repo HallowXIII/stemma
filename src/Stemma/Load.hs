@@ -6,7 +6,11 @@ module Stemma.Load
   ( Project (..)
   , Item (..)
   , ItemKind (..)
-  , Build (..)
+  , From (..)
+  , Piece (..)
+  , Sourced (..)
+  , Alter (..)
+  , Passage (..)
   , ParadigmDef (..)
   , loadProject
   , loadProjectWith
@@ -16,8 +20,12 @@ module Stemma.Load
   , isAncestorOrSelf
   , ancestorsOrSelf
   , itemDeps
+  , fromDeps
+  , fateAt
+  , itemFates
   , allomorphItems
   , paradigmAt
+  , paradigmHistory
   , citedAt
   , glossAt
   , propertiesAt
@@ -31,7 +39,6 @@ import Data.List (elemIndex, nub, sortOn)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (fromMaybe, isJust, listToMaybe, mapMaybe, maybeToList)
-import Data.Ord (Down (..))
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -59,8 +66,113 @@ data Project = Project
 data ItemKind = KRoot | KAffix | KDerivative | KCell
   deriving (Eq, Show)
 
-data Build = BForm Text | BSource Source
+-- | Where a form comes from.
+data From
+  = Written Text
+  -- ^ As written, at the stage.
+  | Joined [Piece]
+  -- ^ Joined from parts.
+  | Taken ItemId
+  -- ^ Another item's form at the same point, as it is: a cell continuing
+  -- one of the previous paradigm.
+  | Loaned StageId ItemId (Maybe RulesRef)
+  -- ^ A donor's form at the end of another stage, through the adaptation
+  -- rules if given.
+  | NoForm
+  -- ^ None: the item is lost.
   deriving (Show)
+
+-- | A part of a joined form: an item's form, or a stem as written.
+data Piece = Whole ItemId | Stem Text
+  deriving (Show)
+
+-- | A source, with what the user called it (for error messages) and what
+-- a trace says of it.
+data Sourced = Sourced
+  { soFrom :: From
+  , soKind :: Text
+  , soLabel :: Maybe Text
+  }
+  deriving (Show)
+
+-- | A change to the form entering a stage, before its rules.
+data Alter = Alter
+  { arChange :: AnalogyChange
+  , arModel :: Maybe Text
+  }
+  deriving (Show)
+
+-- | What happens to an item on entering a stage. The order is fixed: the
+-- source gives the form, the alters change it, the stage's rules run, and
+-- @psSet@ overrules their output.
+data Passage = Passage
+  { psSource :: Maybe Sourced
+  -- ^ 'Nothing': the form is inherited from the parent stage.
+  , psRegular :: Maybe Sourced
+  -- ^ The source in the regular run, which has no events and no fates: a
+  -- continuation still holds there, since the cell is the same word under
+  -- a new paradigm.
+  , psSuperseded :: [Text]
+  -- ^ What a trace says of the sources that 'psSource' took the place of.
+  , psAlter :: [Alter]
+  , psSet :: Maybe (Text, Maybe Text)
+  -- ^ The stage's output, written by hand, and the reason.
+  }
+  deriving (Show)
+
+-- | The passages for a list of events and fates. Where several events at
+-- one stage give the form, the last does; a fate takes the place of them
+-- all. @formed@ is how the item is formed, which a @reform@ joins again.
+passages :: ItemId -> From -> [Event] -> Map StageId Fate -> Either Text (Map StageId Passage)
+passages i formed events fates =
+  Map.fromList <$> traverse (\s -> (s,) <$> passage s) (nub (map evAt events ++ Map.keys fates))
+  where
+    passage s = do
+      let evs = [evKind ev | ev <- events, evAt ev == s]
+      sources <- concat <$> traverse source evs
+      let lost = [Sourced NoForm "fate" Nothing | Map.member s fates]
+          winner = listToMaybe (lost ++ reverse (map fst sources))
+          superseded = if null lost then drop 1 (reverse sources) else reverse sources
+      pure Passage
+        { psSource = winner
+        , psRegular = listToMaybe (reverse [so | (so, True) <- sources])
+        , psSuperseded = reverse [l | (Sourced {soLabel = Just l}, _) <- superseded]
+        , psAlter = [Alter change model | Analogy change model <- evs]
+        , psSet = listToMaybe [(form, reason) | Irregular form reason <- evs]
+        }
+    -- A source, and whether it holds in the regular run.
+    source = \case
+      Reform -> case formed of
+        Joined ps -> Right [(Sourced (Joined ps) "reform" (Just "re-formed"), False)]
+        Loaned {} -> Left "a loan source cannot be rebuilt"
+        _ -> Left "reform: item has no source to rebuild from"
+      Rebuild stem base parts desc ->
+        Right [(Sourced (Joined [ case p of PBase -> maybe (Whole base) Stem stem; PAffix a -> Whole a | p <- parts ])
+                        "repattern" (Just desc), False)]
+      Continue x -> Right [(Sourced (Taken x) "continues" (Just ("continues " <> x)), True)]
+      Loan from donor adapt ->
+        Right [(Sourced (Loaned from (fromMaybe i donor) adapt) "loan" (Just ("borrowed from " <> from)), False)]
+      Analogy {} -> Right []
+      Irregular {} -> Right []
+      Repattern {} -> Right []
+
+-- | An item's fate at a stage, if it is lost there.
+fateAt :: Item -> StageId -> Maybe Fate
+fateAt it s = case psSource <$> Map.lookup s (itPassages it) of
+  Just (Just Sourced {soFrom = NoForm}) -> Just (maybe Lost ReplacedBy (Map.lookup s (itReplacedBy it)))
+  _ -> Nothing
+
+itemFates :: Item -> Map StageId Fate
+itemFates it = Map.mapMaybeWithKey (\s _ -> fateAt it s) (itPassages it)
+
+-- | How a source is formed.
+sourceFrom :: Source -> From
+sourceFrom = \case
+  SBase b -> Joined [Whole b]
+  SMorph b ps -> Joined [case p of PBase -> Whole b; PAffix a -> Whole a | p <- ps]
+  SCell b c -> Joined [Whole (b <> "." <> c)]
+  SCompound xs -> Joined (map Whole xs)
+  SLoan s x adapt -> Loaned s x adapt
 
 data Item = Item
   { itId :: ItemId
@@ -69,26 +181,29 @@ data Item = Item
   -- ^ The entry a derivative or cell belongs to.
   , itStage :: StageId
   -- ^ Where the item was formed.
-  , itBuild :: Build
+  , itFormed :: From
+  -- ^ How it is formed, from the forms at the end of 'itStage'.
   , itBound :: Bool
   -- ^ Not a word on its own: an affix, a bound root or stem.
   , itGloss :: Maybe Gloss
-  , itCategory :: [CatShift]
-  , itNotes :: Maybe Staged
-  , itProperties :: Map Text Staged
+  , itCategory :: Staged Text
+  , itNotes :: Maybe (Staged Text)
+  , itProperties :: Map Text (Staged Text)
   -- ^ The entry's own; see 'propertiesAt'.
-  , itEvents :: [Event]
-  , itFate :: Map StageId Fate
+  , itPassages :: Map StageId Passage
+  -- ^ What happens to it on entering a stage, where anything does.
+  , itReplacedBy :: Map StageId ItemId
+  -- ^ Where it is lost to another word.
   , itExpect :: Map StageId Text
   , itCells :: [ItemId]
-  , itParadigm :: Maybe Text
-  , itRepatterns :: [(StageId, Text)]
-  -- ^ Stages where the entry changes paradigm, and the new paradigm.
+  , itParadigm :: Staged Text
+  -- ^ The paradigm it is formed with, and those it changes to, each from
+  -- its stage on; see 'paradigmHistory'.
   , itAllomorphs :: Map StageId [(Maybe Condition, ItemId)]
   -- ^ For an affix: its allomorphs from each stage on, each with its
   -- condition and the internal item that carries its form there.
   , itInternal :: Bool
-  -- ^ Built like any item, but left out of the item order and the build
+  -- ^ Joined like any item, but left out of the item order and the build
   -- products: an allomorph, or a stem given to cells.
   , itCite :: Maybe Cite
   -- ^ The entry's own choice of the cell it is cited by.
@@ -136,8 +251,7 @@ projectRulesRefs :: Project -> Set RulesRef
 projectRulesRefs proj = Set.fromList $
   concat [ maybeToList (stRules st) ++ maybeToList (stMorphophonology st) ++ maybeToList (stOrthography st)
          | st <- Map.elems (famStages (prFamily proj)) ]
-    ++ [r | it <- Map.elems (prItems proj), Event {evKind = Loan _ _ (Just r)} <- itEvents it]
-    ++ [r | it <- Map.elems (prItems proj), BSource (SLoan _ _ (Just r)) <- [itBuild it]]
+    ++ [r | it <- Map.elems (prItems proj), Loaned _ _ (Just r) <- itemFroms it]
 
 assemble :: Sources -> Family -> Morphology -> [Entry] -> Either [Text] Project
 assemble src family morphology entries = do
@@ -208,12 +322,12 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
     err msg = Left [eid <> ": " <> msg]
 
     self = do
-      build <- case (enForm e, enSource e) of
-        (Just f, Nothing) -> Right (BForm f)
-        (Nothing, Just (SCell b c)) -> Right (BSource (SBase (b <> "." <> c)))
-        (Nothing, Just s) -> Right (BSource s)
+      formed <- case (enForm e, enSource e) of
+        (Just f, Nothing) -> Right (Written f)
+        (Nothing, Just s) -> Right (sourceFrom s)
         (Nothing, Nothing) -> err "needs either `form` or `source`"
         (Just _, Just _) -> err "has both `form` and `source`"
+      steps <- either err Right (passages eid formed (concatMap restem ownEvents) (enFate e))
       forM_ [ev | ev <- events, evCell ev /= Nothing] $ \ev -> unless (cellOf ev `elem` cellNames) $
         err ("event targets unknown cell " <> cellOf ev)
       when (T.any (== '~') eid) $ err "ids may not contain ~ (it is reserved for variants and internal items)"
@@ -232,7 +346,7 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
           err (at <> ": `after` and `before` may not be mixed in one list")
       forM_ (citeCells (enCite e)) $ \c -> unless (c `elem` cellNames) $
         err ("cite names unknown cell " <> c)
-      forM_ (citeStages (enCite e)) $ \s -> unless (Map.member s stages) $
+      forM_ (maybe [] stagedStages (enCite e)) $ \s -> unless (Map.member s stages) $
         err ("cite at unknown stage " <> s)
       when (kind /= KAffix && isJust (enDerives e)) $
         err "only an affix derives a category; give the entry its own `category`"
@@ -241,18 +355,20 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
         , itKind = kind
         , itOwner = owner
         , itStage = stage
-        , itBuild = build
+        , itFormed = formed
         , itBound = fromMaybe (kind == KAffix) (enBound e)
         , itGloss = enGloss e
-        , itCategory = category
+        , itCategory = Since [(csAt c, csIs c) | c <- category]
         , itNotes = enNotes e
         , itProperties = enProperties e
-        , itEvents = concatMap restem ownEvents
-        , itFate = enFate e
+        , itPassages = steps
+        , itReplacedBy = replacedBy (enFate e)
         , itExpect = Map.mapMaybe exForm (enExpect e)
         , itCells = [eid <> "." <> c | c <- cellNames]
-        , itParadigm = enParadigm e
-        , itRepatterns = [(evAt ev, p) | ev@Event {evKind = Repattern p _} <- events]
+        , itParadigm = case (enParadigm e, [(evAt ev, p) | ev@Event {evKind = Repattern p _} <- events]) of
+            (Just p, []) -> Always p
+            (Just p, changes) -> Since ((stage, p) : changes)
+            (Nothing, changes) -> Since changes
         , itAllomorphs = Map.mapWithKey (\s als -> [(alCondition a, allomorphId s n) | (n, a) <- numbered als])
                                         (enAllomorphs e)
         , itInternal = False
@@ -272,18 +388,17 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
           , itKind = KAffix
           , itOwner = Just eid
           , itStage = s
-          , itBuild = BForm (alForm a)
+          , itFormed = Written (alForm a)
           , itBound = True
           , itGloss = Nothing
-          , itCategory = []
+          , itCategory = Since []
           , itNotes = Nothing
           , itProperties = Map.empty
-          , itEvents = []
-          , itFate = enFate e
+          , itPassages = lostOnly (enFate e)
+          , itReplacedBy = replacedBy (enFate e)
           , itExpect = Map.empty
           , itCells = []
-          , itParadigm = Nothing
-          , itRepatterns = []
+          , itParadigm = Since []
           , itAllomorphs = Map.empty
           , itInternal = True
           , itCite = Nothing
@@ -302,18 +417,17 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
           , itKind = KRoot
           , itOwner = Just eid
           , itStage = either (const stage) id paradigmStage
-          , itBuild = BForm t
+          , itFormed = Written t
           , itBound = True
           , itGloss = Nothing
-          , itCategory = []
+          , itCategory = Since []
           , itNotes = Nothing
           , itProperties = Map.empty
-          , itEvents = []
-          , itFate = enFate e
+          , itPassages = lostOnly (enFate e)
+          , itReplacedBy = replacedBy (enFate e)
           , itExpect = Map.empty
           , itCells = []
-          , itParadigm = Nothing
-          , itRepatterns = []
+          , itParadigm = Since []
           , itAllomorphs = Map.empty
           , itInternal = True
           , itCite = Nothing
@@ -452,18 +566,17 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
       forM_ (reformedAt c) $ \ev -> unless (applies (evAt ev) && (evAt ev `notElem` born || evAt ev `elem` given)) $
         err ("cell " <> c <> " is re-formed at " <> evAt ev <> ", which is not below "
              <> (if null born then cstage else T.intercalate " or " born) <> ", where it is joined")
-      pure Item
-        { itId = eid <> "." <> c
-        , itKind = KCell
-        , itOwner = Just eid
-        , itStage = cstage
-        , itBuild = BSource (SMorph base parts)
-        , itBound = False
-        , itGloss = Nothing
-        , itCategory = category
-        , itNotes = Nothing
-        , itProperties = Map.empty
-        , itEvents = birth ++ filter (alive . evAt) (
+      let formed = sourceFrom (SMorph base parts)
+          fates = Map.filterWithKey (\s _ -> applies s && s `notElem` born) $ Map.unions
+            [ enFate e
+            , Map.fromList [(s, Lost) | (s, _, _, new) <- repatterns, Nothing <- [lookup c new]]
+            -- A paradigm loses cells only where it is in force.
+            , Map.fromList [ (s, Lost) | (pname, p) <- namedParadigms
+                           , (s, pats) <- Map.toList (pfLost p), inForce s == Just pname
+                           , any (`lostBy` c) pats ]
+            ]
+      steps <- either (\m -> err ("cell " <> c <> ": " <> m)) Right $ passages (eid <> "." <> c) formed
+        ( birth ++ filter (alive . evAt) (
             [ case continuesIn s pname c of
                 Just src -> Event s Nothing (Continue (eid <> "." <> src))
                 Nothing -> Event s Nothing (Rebuild (if b == eid then stem else Nothing) b ps ("repatterned as " <> pname))
@@ -472,19 +585,24 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
               -- An analogy without `cell:` reaches every cell, after the
               -- cell's re-formings and before its own events.
               ++ [ev | ev@Event {evKind = Analogy {}} <- ownEvents, applies (evAt ev)]
-              ++ [ev | ev <- cellEvents, evCell ev == Just c] )
-        , itFate = Map.filterWithKey (\s _ -> applies s && s `notElem` born) $ Map.unions
-            [ enFate e
-            , Map.fromList [(s, Lost) | (s, _, _, new) <- repatterns, Nothing <- [lookup c new]]
-            -- A paradigm loses cells only where it is in force.
-            , Map.fromList [ (s, Lost) | (pname, p) <- namedParadigms
-                           , (s, pats) <- Map.toList (pfLost p), inForce s == Just pname
-                           , any (`lostBy` c) pats ]
-            ]
+              ++ [ev | ev <- cellEvents, evCell ev == Just c] ) )
+        fates
+      pure Item
+        { itId = eid <> "." <> c
+        , itKind = KCell
+        , itOwner = Just eid
+        , itStage = cstage
+        , itFormed = formed
+        , itBound = False
+        , itGloss = Nothing
+        , itCategory = Since [(csAt k, csIs k) | k <- category]
+        , itNotes = Nothing
+        , itProperties = Map.empty
+        , itPassages = steps
+        , itReplacedBy = replacedBy fates
         , itExpect = Map.mapMaybe (Map.lookup c . exCells) (enExpect e)
         , itCells = []
-        , itParadigm = Nothing
-        , itRepatterns = []
+        , itParadigm = Since []
         , itAllomorphs = Map.empty
         , itInternal = False
         , itCite = Nothing
@@ -525,7 +643,8 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
       , Just p <- [Map.lookup pname paradigms] ]
     -- The paradigm in force at a stage: the one given by the nearest
     -- repattern on the path back to the root, or the entry's own.
-    inForce s = listToMaybe [q | d <- ancestorsOrSelf stages s, (r, q, _, _) <- repatterns, r == d]
+    -- (The last, if the entry has two at one stage, as in 'paradigmAt'.)
+    inForce s = listToMaybe [q | d <- ancestorsOrSelf stages s, (r, q, _, _) <- reverse repatterns, r == d]
       <|> enParadigm e
     repatternErrs = concat
       [ [ err ("repattern at " <> evAt ev <> ": unknown paradigm " <> pname)
@@ -538,6 +657,9 @@ flattenEntry stages root paradigms derives kind owner ownerCat defStage e =
       Repattern pname (Just stem) -> [ev {evKind = Rebuild (Just stem) eid [PBase] ("repatterned as " <> pname)}]
       Repattern {} -> []
       _ -> [ev]
+
+    replacedBy fates = Map.fromList [(s, x) | (s, ReplacedBy x) <- Map.toList fates]
+    lostOnly fates = Map.map (const (Passage (Just (Sourced NoForm "fate" Nothing)) Nothing [] [] Nothing)) fates
 
     derivs = concatMap (flattenEntry stages root paradigms derives KDerivative (Just eid) category stage) (enDerivatives e)
 
@@ -553,14 +675,22 @@ isAncestorOrSelf stages a b = a `elem` ancestorsOrSelf stages b
 
 -- | Items an item is built from.
 itemDeps :: Item -> [ItemId]
-itemDeps it = case itBuild it of
-  BForm _ -> []
-  BSource s -> case s of
-    SBase b -> [b]
-    SMorph b ps -> b : [a | PAffix a <- ps]
-    SCell b c -> [b <> "." <> c]
-    SCompound xs -> xs
-    SLoan _ x _ -> [x]
+itemDeps = fromDeps . itFormed
+
+-- | The items a source takes forms from.
+fromDeps :: From -> [ItemId]
+fromDeps = \case
+  Written _ -> []
+  Joined ps -> [x | Whole x <- ps]
+  Taken x -> [x]
+  Loaned _ x _ -> [x]
+  NoForm -> []
+
+-- | Every source of an item: how it is formed, and what it takes on
+-- entering a stage, in either run.
+itemFroms :: Item -> [From]
+itemFroms it = itFormed it :
+  [soFrom so | ps <- Map.elems (itPassages it), so <- toList (psSource ps) ++ toList (psRegular ps)]
 
 validate :: Project -> Either [Text] ()
 validate Project {..} = do
@@ -569,18 +699,17 @@ validate Project {..} = do
       knownStage s = Map.member s stages
       stageRefs it =
         [itStage it]
-          ++ map evAt (itEvents it)
-          ++ [s | Event {evKind = Loan s _ _} <- itEvents it]
-          ++ Map.keys (itFate it) ++ Map.keys (itExpect it)
-          ++ map csAt (itCategory it)
-          ++ glossStages (itGloss it)
-          ++ glossStages (itNotes it)
-          ++ concatMap (glossStages . Just) (Map.elems (itProperties it))
-          ++ [s | BSource (SLoan s _ _) <- [itBuild it]]
+          ++ Map.keys (itPassages it)
+          ++ [s | Loaned s _ _ <- itemFroms it]
+          ++ Map.keys (itExpect it)
+          ++ stagedStages (itCategory it)
+          ++ maybe [] stagedStages (itGloss it)
+          ++ maybe [] stagedStages (itNotes it)
+          ++ concatMap stagedStages (Map.elems (itProperties it))
       itemRefs it =
         itemDeps it
-          ++ [x | Event {evKind = Loan _ (Just x) _} <- itEvents it]
-          ++ [x | ReplacedBy x <- toList (itFate it)]
+          ++ [x | Loaned _ x _ <- itemFroms it]
+          ++ Map.elems (itReplacedBy it)
       errs =
         [ itId it <> ": unknown stage " <> s | it <- items, s <- stageRefs it, not (knownStage s) ]
           ++ [ itId it <> ": unknown item " <> x | it <- items, x <- itemRefs it, not (Map.member x prItems) ]
@@ -589,10 +718,9 @@ validate Project {..} = do
   let lineErrs =
         [ itId it <> ": formed at " <> itStage it <> " from " <> d
             <> ", which is only formed at " <> itStage dep
-        | it <- items, BSource s <- [itBuild it], notLoan s
+        | it <- items, Joined _ <- [itFormed it]
         , d <- itemDeps it, Just dep <- [Map.lookup d prItems]
         , not (isAncestorOrSelf stages (itStage dep) (itStage it)) ]
-      notLoan = \case SLoan {} -> False; _ -> True
   unless (null lineErrs) $ Left lineErrs
   -- No item may be built from itself.
   let cyclic = mapMaybe (\it -> if reaches (itId it) Set.empty (itemDeps it) then Just (itId it) else Nothing) items
@@ -608,12 +736,7 @@ validate Project {..} = do
 -- on the path back to the root (the last one written, if several share a
 -- stage).
 categoryIn :: Map StageId Stage -> [CatShift] -> StageId -> Maybe Text
-categoryIn stages cats s =
-  let path = ancestorsOrSelf stages s
-      depth x = length (takeWhile (/= x) (reverse path))
-      applicable = [ (depth (csAt c), n, csIs c)
-                   | (n, c) <- zip [0 :: Int ..] cats, csAt c `elem` path ]
-  in listToMaybe [t | (_, _, t) <- sortOn (\(d, n, _) -> (Down d, Down n)) applicable]
+categoryIn stages cats s = stagedIn (Since [(csAt c, csIs c) | c <- cats]) (ancestorsOrSelf stages s)
 
 ------------------------------------------------------------------------
 -- Paradigms
@@ -756,26 +879,28 @@ override = foldl' $ \acc (k, v) ->
 -- | The cells a citation names.
 citeCells :: Maybe Cite -> [Text]
 citeCells = \case
-  Just (CiteAlways (Just c)) -> [c]
-  Just (CiteFrom m) -> [c | Just c <- Map.elems m]
-  _ -> []
-
-citeStages :: Maybe Cite -> [StageId]
-citeStages = \case
-  Just (CiteFrom m) -> Map.keys m
+  Just (Always (Just c)) -> [c]
+  Just (Since cs) -> [c | (_, Just c) <- cs]
   _ -> []
 
 -- | The paradigm in force for an entry at a stage: the one given by the
--- nearest repattern on the path back to the root, or its own.
+-- nearest repattern on the path back to the root, or the one it is formed
+-- with.
 paradigmAt :: Project -> Item -> StageId -> Maybe Text
-paradigmAt proj it s =
-  listToMaybe [p | d <- ancestorsOrSelf (famStages (prFamily proj)) s, Just p <- [lookup d (itRepatterns it)]]
-    <|> itParadigm it
+paradigmAt proj it s = stagedIn (itParadigm it) (ancestorsOrSelf (famStages (prFamily proj)) s)
+
+-- | The paradigm an entry is formed with, and the stages where it changes
+-- to another, in the order given.
+paradigmHistory :: Item -> (Maybe Text, [(StageId, Text)])
+paradigmHistory it = case itParadigm it of
+  Always p -> (Just p, [])
+  Since ((s, p) : changes) | s == itStage it -> (Just p, changes)
+  Since changes -> (Nothing, changes)
 
 -- | The gloss in force at a stage: the one given at the nearest stage on
 -- the path back to the root.
 glossAt :: Project -> Item -> StageId -> Maybe Text
-glossAt proj it s = itGloss it >>= (`glossIn` ancestorsOrSelf (famStages (prFamily proj)) s)
+glossAt proj it s = itGloss it >>= (`stagedIn` ancestorsOrSelf (famStages (prFamily proj)) s)
 
 -- | The properties in force at a stage, such as gender. Each is the one
 -- declared nearest on the path back to the root: by the entry itself, or
@@ -785,15 +910,18 @@ glossAt proj it s = itGloss it >>= (`glossIn` ancestorsOrSelf (famStages (prFami
 propertiesAt :: Project -> Item -> StageId -> Map Text Text
 propertiesAt proj it s = Map.fromList [(p, v) | p <- names, Just v <- [at p]]
   where
-    paradigmsAt d = [q | (r, q) <- itRepatterns it, r == d] ++ [q | d == itStage it, Just q <- [itParadigm it]]
+    (formedWith, changes) = paradigmHistory it
+    -- Of two changes at one stage only the last comes into force, as in
+    -- 'paradigmAt'.
+    paradigmsAt d = take 1 (reverse [q | (r, q) <- changes, r == d]) ++ [q | d == itStage it, Just q <- [formedWith]]
     defs q = maybe Map.empty pfProperties (Map.lookup q (prParadigms proj))
     names = nub (Map.keys (itProperties it)
-      ++ concatMap (Map.keys . defs) (toList (itParadigm it) ++ map snd (itRepatterns it)))
+      ++ concatMap (Map.keys . defs) (toList formedWith ++ map snd changes))
     at p = case Map.lookup p (itProperties it) of
       Just (Always v) -> Just v
       own -> listToMaybe
         [ v | d <- ancestorsOrSelf (famStages (prFamily proj)) s
-        , v <- [v | Just (From m) <- [own], Just v <- [Map.lookup d m]]
+        , v <- reverse [v | Just (Since vs) <- [own], (d', v) <- vs, d' == d]
                  ++ [v | q <- paradigmsAt d, Just v <- [Map.lookup p (defs q)]] ]
 
 -- | The item an entry is cited by at a stage, as a headword: the cell its
@@ -806,5 +934,5 @@ citedAt proj it s = case itCells it of
   first : _ -> maybe first (maybe (itId it) (\c -> itId it <> "." <> c)) (fromEntry <|> fromParadigm)
   where
     path = ancestorsOrSelf (famStages (prFamily proj)) s
-    fromEntry = itCite it >>= (`citations` path)
-    fromParadigm = paradigmAt proj it s >>= (`Map.lookup` prParadigms proj) >>= pfCite >>= (`citations` path)
+    fromEntry = itCite it >>= (`stagedIn` path)
+    fromParadigm = paradigmAt proj it s >>= (`Map.lookup` prParadigms proj) >>= pfCite >>= (`stagedIn` path)
