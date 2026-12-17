@@ -5,7 +5,9 @@ test/fixtures/*/build/
 examples/*/stemma.typ
 examples/*/dictionary-*.typ
 
-# Shared Claude Code agents and skills (a global ignore of dotfiles
-# would otherwise hide them); personal settings stay local.
+# Shared dotfiles, such as Claude Code's agents and skills, which a
+# global ignore of dotfiles would otherwise hide. Personal settings stay
+# local.
 !/.claude/
+!/.git-blame-ignore-revs
 /.claude/settings.local.json
