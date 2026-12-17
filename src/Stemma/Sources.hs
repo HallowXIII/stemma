@@ -61,19 +61,27 @@ readSources dir = do
 -- 'overlay' deleted, are left out.
 readExtra :: FilePath -> [FilePath] -> Sources -> IO Sources
 readExtra dir rels src = do
-  missing <- filterM (doesFileExist . (dir </>))
-    [ r | r <- map normalise rels
-    , not (Map.member r (srcFiles src)), not (Set.member r (srcDeleted src)) ]
+  missing <-
+    filterM
+      (doesFileExist . (dir </>))
+      [ r
+      | r <- map normalise rels
+      , not (Map.member r (srcFiles src))
+      , not (Set.member r (srcDeleted src))
+      ]
   extra <- forM missing $ \r -> (r,) <$> B.readFile (dir </> r)
   pure src {srcFiles = Map.union (srcFiles src) (Map.fromList extra)}
 
 -- | Write some files and delete others, in memory.
 overlay :: Map FilePath ByteString -> [FilePath] -> Sources -> Sources
-overlay writes deletes src = src
-  { srcFiles = Map.union (Map.mapKeys normalise writes)
-      (foldr (Map.delete . normalise) (srcFiles src) deletes)
-  , srcDeleted = Set.union (srcDeleted src) (Set.fromList (map normalise deletes))
-  }
+overlay writes deletes src =
+  src
+    { srcFiles =
+        Map.union
+          (Map.mapKeys normalise writes)
+          (foldr (Map.delete . normalise) (srcFiles src) deletes)
+    , srcDeleted = Set.union (srcDeleted src) (Set.fromList (map normalise deletes))
+    }
 
 sourceFile :: FilePath -> Sources -> Maybe ByteString
 sourceFile rel = Map.lookup (normalise rel) . srcFiles
@@ -81,8 +89,11 @@ sourceFile rel = Map.lookup (normalise rel) . srcFiles
 -- | The files in a directory of the project (not below it), in order.
 sourceFiles :: FilePath -> Sources -> [(FilePath, ByteString)]
 sourceFiles dir src =
-  [ (f, b) | (f, b) <- Map.toList (srcFiles src), (normalise dir ++ "/") `isPrefixOf` f
-  , '/' `notElem` drop (length (normalise dir) + 1) f ]
+  [ (f, b)
+  | (f, b) <- Map.toList (srcFiles src)
+  , (normalise dir ++ "/") `isPrefixOf` f
+  , '/' `notElem` drop (length (normalise dir) + 1) f
+  ]
 
 -- | A file's path for messages: under 'srcDir' when there is one.
 sourcePath :: Sources -> FilePath -> FilePath

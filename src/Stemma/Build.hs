@@ -32,10 +32,10 @@ module Stemma.Build
 
 import Control.Monad (foldM, forM)
 import Data.Either (partitionEithers)
+import Data.List (intercalate, isPrefixOf, nub, partition, tails)
+import Data.Map.Lazy qualified as LMap
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
-import Data.Map.Lazy qualified as LMap
-import Data.List (intercalate, isPrefixOf, nub, partition, tails)
 import Data.Maybe (fromMaybe, listToMaybe, maybeToList)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -86,7 +86,8 @@ build engine proj = do
         [ fmap (r,) $ case sourceFile (rrFile r) (prSources proj) of
             Nothing -> Left (renderRulesRef r <> ": no such rules file")
             Just bytes -> engineLoad engine r bytes
-        | r <- Set.toList (projectRulesRefs proj) ]
+        | r <- Set.toList (projectRulesRefs proj)
+        ]
   case partitionEithers loaded of
     (errs@(_ : _), _) -> pure (Left errs)
     ([], rs) -> case stageOrder proj of
@@ -107,8 +108,18 @@ build engine proj = do
                 spA <- spell proj rules a
                 spG <- spell proj rules g
                 let built = Built proj order a g spA spG []
-                pure (Right built {bWarnings = boundaryWarnings proj rules ++ wa ++ redundantIrregulars built
-                                                 ++ allomorphWarnings built ++ citeWarnings built ++ outputWarnings rules built})
+                pure
+                  ( Right
+                      built
+                        { bWarnings =
+                            boundaryWarnings proj rules
+                              ++ wa
+                              ++ redundantIrregulars built
+                              ++ allomorphWarnings built
+                              ++ citeWarnings built
+                              ++ outputWarnings rules built
+                        }
+                  )
 
 -- | The rules that analogies give inline, each compiled once by the engine.
 inlineRules :: Engine -> Project -> Either [Text] (Map Text (Form -> [Form]))
@@ -129,10 +140,16 @@ stageOrder proj = go [] Set.empty (prStageOrder proj)
     stages = famStages (prFamily proj)
     deps s =
       maybeToList (Map.lookup s stages >>= stParent)
-        ++ [ d | it <- Map.elems (prItems proj)
-               , Event {evAt, evKind = Loan d _ _} <- itEvents it, evAt == s ]
-        ++ [ d | it <- Map.elems (prItems proj), itStage it == s
-               , BSource (SLoan d _ _) <- [itBuild it] ]
+        ++ [ d
+           | it <- Map.elems (prItems proj)
+           , Event {evAt, evKind = Loan d _ _} <- itEvents it
+           , evAt == s
+           ]
+        ++ [ d
+           | it <- Map.elems (prItems proj)
+           , itStage it == s
+           , BSource (SLoan d _ _) <- [itBuild it]
+           ]
     go done _ [] = Right (reverse done)
     go done visiting (s : rest)
       | s `elem` done = go done visiting rest
@@ -141,9 +158,14 @@ stageOrder proj = go [] Set.empty (prStageOrder proj)
           [] -> go (s : done) (Set.delete s visiting) rest
           ds -> go done (Set.insert s visiting) (ds ++ s : rest)
 
-runMode
-  :: Engine -> Project -> Map RulesRef Rules -> Map Text (Form -> [Form]) -> [StageId] -> Mode
-  -> IO (Either [Text] (Map StageId StageResults, [Text]))
+runMode ::
+  Engine ->
+  Project ->
+  Map RulesRef Rules ->
+  Map Text (Form -> [Form]) ->
+  [StageId] ->
+  Mode ->
+  IO (Either [Text] (Map StageId StageResults, [Text]))
 runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty, [])) order
   where
     stages = famStages (prFamily proj)
@@ -151,18 +173,21 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
     graphemesFor s =
       famGraphemes (prFamily proj)
         ++ maybeToList (famBoundary (prFamily proj))
-        ++ concat [ rulesGraphemes r
-                  | c <- s : [c | (c, st) <- Map.toList stages, stParent st == Just s]
-                  , Just ref <- [Map.lookup c stages >>= stRules]
-                  , Just r <- [Map.lookup ref rules] ]
+        ++ concat
+          [ rulesGraphemes r
+          | c <- s : [c | (c, st) <- Map.toList stages, stParent st == Just s]
+          , Just ref <- [Map.lookup c stages >>= stRules]
+          , Just r <- [Map.lookup ref rules]
+          ]
         ++ maybe [] rulesGraphemes (morphophonologyOf s)
 
     morphophonologyOf s = Map.lookup s stages >>= stMorphophonology >>= (`Map.lookup` rules)
 
     tokeniseAt s t
       | T.null (strip t) = Right []
-      | otherwise = either (Left . (("cannot tokenise " <> t <> ": ") <>)) Right $
-      engineTokenise engine (graphemesFor s) (strip t)
+      | otherwise =
+          either (Left . (("cannot tokenise " <> t <> ": ") <>)) Right $
+            engineTokenise engine (graphemesFor s) (strip t)
     -- `-` marks where a form attaches: a boundary, if the family has one.
     strip = case famBoundary (prFamily proj) of
       Nothing -> T.filter (`notElem` ("*-" :: String))
@@ -187,16 +212,29 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
       Just p -> do
         let prev = fromMaybe Map.empty (Map.lookup p results)
             survivors =
-              [ (i, it, f, Inherited) | (i, rx) <- Map.toList prev, f : _ <- [rxForms rx]
-                        , Just it <- [Map.lookup i items], not (lostAt s it) ]
-                ++ [ (itId it, it, [], Coined) | it <- Map.elems items, joinedEntering s it || returning prev s it ]
+              [ (i, it, f, Inherited)
+              | (i, rx) <- Map.toList prev
+              , f : _ <- [rxForms rx]
+              , Just it <- [Map.lookup i items]
+              , not (lostAt s it)
+              ]
+                ++ [(itId it, it, [], Coined) | it <- Map.elems items, joinedEntering s it || returning prev s it]
         loanForms <- donorForms results s [(i, it) | (i, it, _, _) <- survivors]
         let inputs :: LMap.Map ItemId (Either Text (Form, [Text], Origin))
-            inputs = LMap.fromList
-              [ (i, withItem i (foldl' (applyEvent s it loanForms inputs prev) (Right (f, [], origin))
-                                       (zip [0 ..] (inputEvents s it))))
-              | (i, it, f, origin) <- survivors ]
-        joined <- case partitionEithers [ (,) i <$> v | (i, v) <- LMap.toList inputs ] of
+            inputs =
+              LMap.fromList
+                [ ( i
+                  , withItem
+                      i
+                      ( foldl'
+                          (applyEvent s it loanForms inputs prev)
+                          (Right (f, [], origin))
+                          (zip [0 ..] (inputEvents s it))
+                      )
+                  )
+                | (i, it, f, origin) <- survivors
+                ]
+        joined <- case partitionEithers [(,) i <$> v | (i, v) <- LMap.toList inputs] of
           (errs@(_ : _), _) -> pure (Left errs)
           ([], ok) -> rejoin p s ok
         case joined of
@@ -212,8 +250,11 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
               ([], rxs) -> do
                 let res = Map.fromList [(i, rx) | (i, rx, _) <- rxs]
                     ws = concat [w | (_, _, w) <- rxs]
-                    noRules = [ s <> ": no rules; forms are copied unchanged from " <> p
-                              | mode == Actual, Nothing <- [Map.lookup s stages >>= stRules] ]
+                    noRules =
+                      [ s <> ": no rules; forms are copied unchanged from " <> p
+                      | mode == Actual
+                      , Nothing <- [Map.lookup s stages >>= stRules]
+                      ]
                 fmap (fmap (fmap ((noRules ++ ws) ++))) (coin results s res)
 
     inputEvents s it = [ev | ev <- eventsAt s it, not (isIrregular ev)]
@@ -222,15 +263,18 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
     -- coined from s's final forms. Only in the actual run: without events,
     -- it is coined.
     joinedEntering s it =
-      itStage it == s && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it)
+      itStage it == s
+        && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it)
         && maybe False (const True) (Map.lookup s stages >>= stParent)
     isIrregular ev = case evKind ev of Irregular {} -> True; _ -> False
     -- A cell lost above, joined again here because the paradigm in force
     -- has it, or joined here on another line than where it is formed.
     returning prev s it =
-      itStage it /= s && (itKind it == KCell || isAncestorOrSelf stages (itStage it) s)
+      itStage it /= s
+        && (itKind it == KCell || isAncestorOrSelf stages (itStage it) s)
         && not (Map.member (itId it) prev)
-        && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it) && not (lostAt s it)
+        && any (\ev -> isRebuild ev || isContinue ev) (eventsAt s it)
+        && not (lostAt s it)
     isRebuild ev = case evKind ev of Rebuild {} -> True; Reform -> True; _ -> False
     isContinue ev = case evKind ev of Continue {} -> True; _ -> False
 
@@ -240,8 +284,9 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
     rejoin p s ok = case morphophonologyOf p of
       Nothing -> pure (Right ok)
       Just r -> do
-        let rebuilt i = let it = items Map.! i in
-              any isRebuild (inputEvents s it) && case itBuild it of BSource _ -> True; BForm _ -> False
+        let rebuilt i =
+              let it = items Map.! i
+              in  any isRebuild (inputEvents s it) && case itBuild it of BSource _ -> True; BForm _ -> False
         evos <- rulesApply r [f | (i, (f, _, _)) <- ok, rebuilt i]
         pure $ case partitionEithers (attach rebuilt ok evos) of
           ([], ok') -> Right ok'
@@ -254,7 +299,8 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
         rejoined i _ _ _ [] = Left (i <> ": the morphophonology of " <> p <> " deleted the rebuilt form")
         rejoined i f descs origin (f' : _)
           | f == f' = Right (i, (f, descs, origin))
-          | otherwise = Right (i, (f', descs ++ ["morphophonology: " <> renderForm f <> " > " <> renderForm f'], origin))
+          | otherwise =
+              Right (i, (f', descs ++ ["morphophonology: " <> renderForm f <> " > " <> renderForm f'], origin))
 
     -- Inherited forms joined from parts go through the stage's
     -- morphophonology after its rules, as forms coined here do.
@@ -267,14 +313,15 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
       where
         attach ((True, evo) : rest) mevos =
           let (mine, others) = splitAt (length (evoOutputs evo)) mevos
-          in Evolution (concatMap evoOutputs mine) (evoSteps evo ++ concatMap evoSteps (take 1 mine))
-               : attach rest others
+          in  Evolution (concatMap evoOutputs mine) (evoSteps evo ++ concatMap evoSteps (take 1 mine))
+                : attach rest others
         attach ((False, evo) : rest) mevos = evo : attach rest mevos
         attach [] _ = []
-        isJoined i origin = origin /= Borrowed && case itBuild (items Map.! i) of
-          BSource SLoan {} -> False
-          BSource _ -> True
-          BForm _ -> False
+        isJoined i origin =
+          origin /= Borrowed && case itBuild (items Map.! i) of
+            BSource SLoan {} -> False
+            BSource _ -> True
+            BForm _ -> False
 
     withItem i = either (Left . ((i <> ": ") <>)) Right
 
@@ -287,11 +334,12 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
       pure (joinParts proj bound forms', chosen)
 
     -- Donor forms for loan events at this stage, adapted if requested.
-    donorForms results s survivors = fmap Map.fromList $ fmap concat $
-      forM survivors $ \(i, it) -> forM [ (k, ev) | (k, ev) <- zip [0 :: Int ..] (inputEvents s it) ] $ \(k, ev) ->
-        case evKind ev of
-          Loan from donorId adapt -> ((i, k),) . fmap snd3 <$> borrow results from (fromMaybe i donorId) adapt
-          _ -> pure ((i, k), Right [])
+    donorForms results s survivors = fmap Map.fromList $
+      fmap concat $
+        forM survivors $ \(i, it) -> forM [(k, ev) | (k, ev) <- zip [0 :: Int ..] (inputEvents s it)] $ \(k, ev) ->
+          case evKind ev of
+            Loan from donorId adapt -> ((i, k),) . fmap snd3 <$> borrow results from (fromMaybe i donorId) adapt
+            _ -> pure ((i, k), Right [])
 
     -- A donor's form at the end of a stage, run through the adaptation
     -- rules if given: the donor's form, the result, and the adaptation's
@@ -322,8 +370,14 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
             g <- tokeniseAt s from
             case g of
               [x] -> (x,) . concat <$> traverse (tokeniseAt s) (T.words to)
-              _ -> Left ("analogy: " <> from <> " is not one grapheme at " <> s
-                         <> "; replace maps single graphemes")
+              _ ->
+                Left
+                  ( "analogy: "
+                      <> from
+                      <> " is not one grapheme at "
+                      <> s
+                      <> "; replace maps single graphemes"
+                  )
           let f' = concatMap (\g -> fromMaybe [g] (lookup g table)) f
           pure (f', descs ++ ["analogy" <> maybe "" (" after " <>) model], origin)
         Reform -> do
@@ -334,9 +388,13 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
           pure (f', descs ++ ["re-formed"] ++ chosen, origin)
         Rebuild stem base parts desc -> do
           baseForm <- maybe (entering "repattern" base) (tokeniseAt s) stem
-          slots <- forM parts (\case
-            PBase -> Right (maybe (Just base) (const Nothing) stem, baseForm)
-            PAffix a -> (Just a,) <$> entering "repattern" a)
+          slots <-
+            forM
+              parts
+              ( \case
+                  PBase -> Right (maybe (Just base) (const Nothing) stem, baseForm)
+                  PAffix a -> (Just a,) <$> entering "repattern" a
+              )
           (fs, chosen) <- chooseAllomorphs proj parent (entering "repattern") slots
           pure (joinParts proj (itBound it) fs, descs ++ [desc] ++ chosen, origin)
         -- The form carries over as it is: it was joined, and went through
@@ -371,27 +429,42 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
           f <- withItem i (tokeniseAt s form)
           Right ([f], descs ++ ["irregular" <> maybe "" (": " <>) reason])
       let warns =
-            [ i <> " at " <> s <> ": rules gave several outputs ("
-                <> T.intercalate ", " (map renderForm outs) <> "); using the first"
-            | mode == Actual, length outs > 1 ]
-              ++ [ i <> " at " <> s <> ": deleted by the rules" | mode == Actual, null forms ]
+            [ i
+                <> " at "
+                <> s
+                <> ": rules gave several outputs ("
+                <> T.intercalate ", " (map renderForm outs)
+                <> "); using the first"
+            | mode == Actual
+            , length outs > 1
+            ]
+              ++ [i <> " at " <> s <> ": deleted by the rules" | mode == Actual, null forms]
       pure (i, Reflex (Just inp) outs forms (evoSteps evo) descs' origin, warns)
 
     -- Items coined at this stage, built from its final forms. They are
     -- built in rounds, each from the forms finished in the rounds before,
     -- so that an item built from another one coined here sees it after
     -- morphophonology.
-    coin :: Map StageId StageResults -> StageId -> StageResults -> IO (Either [Text] (StageResults, [Text]))
+    coin ::
+      Map StageId StageResults -> StageId -> StageResults -> IO (Either [Text] (StageResults, [Text]))
     coin results s available = do
-      loans <- Map.fromList <$> sequence
-        [ (itId it,) <$> borrow results from x adapt | it <- here, BSource (SLoan from x adapt) <- [itBuild it] ]
+      loans <-
+        Map.fromList
+          <$> sequence
+            [ (itId it,) <$> borrow results from x adapt
+            | it <- here
+            , BSource (SLoan from x adapt) <- [itBuild it]
+            ]
       go loans available here
       where
         here = [it | it <- Map.elems items, itStage it == s, not (joinedEntering s it)]
         hereIds = Set.fromList (map itId here)
         ignored =
           [ itId it <> ": events at " <> s <> " are ignored, since it is formed there"
-          | mode == Actual, it <- here, any ((== s) . evAt) (itEvents it) ]
+          | mode == Actual
+          , it <- here
+          , any ((== s) . evAt) (itEvents it)
+          ]
 
         go _ done [] = pure (Right (done, ignored ++ joinWarnings done))
         go loans done todo = do
@@ -429,23 +502,33 @@ runMode engine proj rules inline order mode = foldM stepStage (Right (Map.empty,
           pure (attach loans built evos)
         attach loans ((i, (f, chosen, origin, True)) : rest) (evo : evos) =
           let outs = evoOutputs evo
-          in (i, Reflex (Just f) outs outs (evoSteps evo) chosen origin) : attach loans rest evos
+          in  (i, Reflex (Just f) outs outs (evoSteps evo) chosen origin) : attach loans rest evos
         -- An adapted loan shows the donor's form as its input, and the
         -- adaptation's steps.
         attach loans ((i, (f, chosen, origin, _)) : rest) evos =
           let adapted = case (itBuild (items Map.! i), Map.lookup i loans) of
                 (BSource (SLoan _ _ (Just _)), Just (Right (d, _, steps))) -> Reflex (Just d) [f] [f] steps
                 _ -> Reflex Nothing [f] [f] []
-          in (i, adapted chosen origin) : attach loans rest evos
+          in  (i, adapted chosen origin) : attach loans rest evos
         attach _ [] _ = []
 
-        joinWarnings done = concat
-          [ [ i <> " at " <> s <> ": morphophonology gave several outputs ("
-                <> T.intercalate ", " (map renderForm (rxForms rx)) <> "); using the first"
-            | length (rxForms rx) > 1 ]
-              ++ [ i <> " at " <> s <> ": deleted by the morphophonology" | null (rxForms rx) ]
-          | mode == Actual, it <- here, let i = itId it
-          , Just rx <- [Map.lookup i done], Just _ <- [rxInput rx] ]
+        joinWarnings done =
+          concat
+            [ [ i
+                  <> " at "
+                  <> s
+                  <> ": morphophonology gave several outputs ("
+                  <> T.intercalate ", " (map renderForm (rxForms rx))
+                  <> "); using the first"
+              | length (rxForms rx) > 1
+              ]
+                ++ [i <> " at " <> s <> ": deleted by the morphophonology" | null (rxForms rx)]
+            | mode == Actual
+            , it <- here
+            , let i = itId it
+            , Just rx <- [Map.lookup i done]
+            , Just _ <- [rxInput rx]
+            ]
 
 -- | The items a source is joined from, in order.
 sourceParts :: Source -> Either Text [ItemId]
@@ -459,10 +542,12 @@ sourceParts = \case
 -- | The allomorphs of an item in force in a form joined from the forms of
 -- a stage: those given at the nearest stage on the path back to the root.
 allomorphsFor :: Project -> StageId -> Item -> Maybe (StageId, [(Maybe Condition, ItemId)])
-allomorphsFor proj s it = listToMaybe
-  [ (d, als)
-  | d <- ancestorsOrSelf (famStages (prFamily proj)) s
-  , Just als <- [Map.lookup d (itAllomorphs it)] ]
+allomorphsFor proj s it =
+  listToMaybe
+    [ (d, als)
+    | d <- ancestorsOrSelf (famStages (prFamily proj)) s
+    , Just als <- [Map.lookup d (itAllomorphs it)]
+    ]
 
 -- | Replace the form of each part that has allomorphs in force at stage s
 -- (the stage whose forms are joined) by the first allomorph whose
@@ -471,12 +556,19 @@ allomorphsFor proj s it = listToMaybe
 -- with @before@ conditions, from right to left, seeing everything after
 -- them as chosen. Empty parts and boundaries are skipped, as 'joinParts'
 -- skips them. Also returns a description of each choice.
-chooseAllomorphs
-  :: Project -> StageId -> (ItemId -> Either Text Form) -> [(Maybe ItemId, Form)]
-  -> Either Text ([Form], [Text])
+chooseAllomorphs ::
+  Project ->
+  StageId ->
+  (ItemId -> Either Text Form) ->
+  [(Maybe ItemId, Form)] ->
+  Either Text ([Form], [Text])
 chooseAllomorphs proj s look parts = do
-  let sets = [(k, it, set) | (k, (Just i, _)) <- zip [0 :: Int ..] parts, Just it <- [Map.lookup i (prItems proj)]
-                           , Just set <- [allomorphsFor proj s it]]
+  let sets =
+        [ (k, it, set)
+        | (k, (Just i, _)) <- zip [0 :: Int ..] parts
+        , Just it <- [Map.lookup i (prItems proj)]
+        , Just set <- [allomorphsFor proj s it]
+        ]
       (befores, afters) = partition (\(_, _, (_, als)) -> any (isBefore . fst) als) sets
   (fs, chosenA) <- foldM (choose False) (map snd parts, []) afters
   (fs', chosenB) <- foldM (choose True) (fs, []) (reverse befores)
@@ -495,12 +587,22 @@ chooseAllomorphs proj s look parts = do
               why = case c of
                 Just _ -> maybe "" (side <>) neighbour
                 Nothing -> "elsewhere" <> maybe "" ((", " <>) . (side <>)) neighbour
-          pure ( [if j == k then f else g | (j, g) <- zip [0 ..] fs]
-               , chosen ++ [itId it <> ": " <> showForm proj f <> " (" <> why <> ")"] )
-        [] -> Left (itId it <> ": none of the allomorphs given at " <> d <> " fits "
-                    <> maybe ("with nothing " <> (if before then "after" else "before") <> " it")
-                             ((if before then "before " else "after ") <>) neighbour
-                    <> ", and there is no elsewhere case")
+          pure
+            ( [if j == k then f else g | (j, g) <- zip [0 ..] fs]
+            , chosen ++ [itId it <> ": " <> showForm proj f <> " (" <> why <> ")"]
+            )
+        [] ->
+          Left
+            ( itId it
+                <> ": none of the allomorphs given at "
+                <> d
+                <> " fits "
+                <> maybe
+                  ("with nothing " <> (if before then "after" else "before") <> " it")
+                  ((if before then "before " else "after ") <>)
+                  neighbour
+                <> ", and there is no elsewhere case"
+            )
     fits Nothing _ = True
     fits (Just (After gs)) (Just g) = g `elem` gs
     fits (Just (Before gs)) (Just g) = g `elem` gs
@@ -516,16 +618,27 @@ presentAllomorphs proj = Map.mapWithKey $ \s res ->
           | fs@(_ : _) <- nub (concat [rxForms a | (_, x) <- als, Just a <- [Map.lookup x res]]) ->
               rx {rxForms = fs}
         _ -> rx
-  in Map.filterWithKey (\i _ -> not (maybe False itInternal (Map.lookup i (prItems proj)))) (Map.mapWithKey listed res)
+  in  Map.filterWithKey
+        (\i _ -> not (maybe False itInternal (Map.lookup i (prItems proj))))
+        (Map.mapWithKey listed res)
 
 -- | Entries cited by a cell that has no form at a stage where they have one.
 citeWarnings :: Built -> [Text]
 citeWarnings b =
-  [ itId it <> " at " <> s <> ": cited by " <> c <> ", which has no form there; give the entry or its paradigm a `cite`"
+  [ itId it
+      <> " at "
+      <> s
+      <> ": cited by "
+      <> c
+      <> ", which has no form there; give the entry or its paradigm a `cite`"
   | (s, res) <- Map.toList (bActual b)
-  , it <- Map.elems (prItems (bProject b)), not (null (itCells it)), Map.member (itId it) res
+  , it <- Map.elems (prItems (bProject b))
+  , not (null (itCells it))
+  , Map.member (itId it) res
   , let c = citedAt (bProject b) it s
-  , c /= itId it, maybe True (null . rxForms) (Map.lookup c res) ]
+  , c /= itId it
+  , maybe True (null . rxForms) (Map.lookup c res)
+  ]
 
 -- | Allomorph lists without an elsewhere case, and conditions that can never
 -- fit at a stage the affix is joined from, since no form there has the
@@ -533,16 +646,25 @@ citeWarnings b =
 allomorphWarnings :: Built -> [Text]
 allomorphWarnings b =
   [ itId it <> ": the allomorphs at " <> d <> " have no elsewhere case"
-  | it <- affixes, (d, als) <- Map.toList (itAllomorphs it), all ((/= Nothing) . fst) als ]
-    ++
-  [ itId it <> ": no form at " <> s <> " has " <> g <> ", so the condition on it in the allomorphs at "
-      <> d <> " never fits there"
   | it <- affixes
-  , s <- bStageOrder b
-  , itId it `elem` Map.findWithDefault [] s joinedFrom
-  , Just (d, als) <- [allomorphsFor proj s it]
-  , g <- nub [g | (Just c, _) <- als, g <- case c of After gs -> gs; Before gs -> gs]
-  , not (Set.member g (inventory s)) ]
+  , (d, als) <- Map.toList (itAllomorphs it)
+  , all ((/= Nothing) . fst) als
+  ]
+    ++ [ itId it
+           <> ": no form at "
+           <> s
+           <> " has "
+           <> g
+           <> ", so the condition on it in the allomorphs at "
+           <> d
+           <> " never fits there"
+       | it <- affixes
+       , s <- bStageOrder b
+       , itId it `elem` Map.findWithDefault [] s joinedFrom
+       , Just (d, als) <- [allomorphsFor proj s it]
+       , g <- nub [g | (Just c, _) <- als, g <- case c of After gs -> gs; Before gs -> gs]
+       , not (Set.member g (inventory s))
+       ]
   where
     proj = bProject b
     items = Map.elems (prItems proj)
@@ -551,15 +673,19 @@ allomorphWarnings b =
     sourceOf it = [ps | BSource src <- [itBuild it], Right ps <- [sourceParts src]]
     -- The items joined from each stage's forms: by items formed there, and
     -- by events at the stages below it.
-    joinedFrom = Map.fromListWith (++) $
-      [(itStage it, ps) | it <- items, ps <- sourceOf it]
-        ++ [ (p, ps)
-           | it <- items, Event {evAt, evKind} <- itEvents it, Just p <- [parentOf evAt]
-           , ps <- case evKind of
-               Reform -> sourceOf it
-               Rebuild _ _ parts _ -> [[a | PAffix a <- parts]]
-               _ -> [] ]
-    inventory s = Set.fromList (concat [concat (rxForms rx) | rx <-maybe [] Map.elems (Map.lookup s (bActual b))])
+    joinedFrom =
+      Map.fromListWith (++) $
+        [(itStage it, ps) | it <- items, ps <- sourceOf it]
+          ++ [ (p, ps)
+             | it <- items
+             , Event {evAt, evKind} <- itEvents it
+             , Just p <- [parentOf evAt]
+             , ps <- case evKind of
+                 Reform -> sourceOf it
+                 Rebuild _ _ parts _ -> [[a | PAffix a <- parts]]
+                 _ -> []
+             ]
+    inventory s = Set.fromList (concat [concat (rxForms rx) | rx <- maybe [] Map.elems (Map.lookup s (bActual b))])
 
 -- | Concatenate the parts of a built form. With a boundary symbol, the
 -- parts are joined with exactly one boundary between them, empty parts
@@ -576,7 +702,7 @@ joinParts proj bound parts = case famBoundary (prFamily proj) of
         inner
           | famInternalBoundaries (prFamily proj) = intercalate [b] [core | (_, core, _) <- split]
           | otherwise = filter (/= b) (concat [core | (_, core, _) <- split])
-    in if bound then lead ++ inner ++ trail else inner
+    in  if bound then lead ++ inner ++ trail else inner
 
 -- | Split off boundaries at the edges: whether there were any at the
 -- start, the rest, and whether there were any at the end.
@@ -584,7 +710,7 @@ edges :: Text -> Form -> (Bool, Form, Bool)
 edges b f =
   let (pre, rest) = span (== b) f
       (post, core) = span (== b) (reverse rest)
-  in (not (null pre), reverse core, not (null post))
+  in  (not (null pre), reverse core, not (null post))
 
 -- | A form for display: boundaries inside the word are dropped, and those
 -- at its edges are shown as @-@, as in a citation form (/ber-/).
@@ -601,7 +727,8 @@ headMay (x : _) = Just x
 headMay [] = Nothing
 
 -- | Apply each stage's orthography, if it has one.
-spell :: Project -> Map RulesRef Rules -> Map StageId StageResults -> IO (Map StageId (Map ItemId [Text]))
+spell ::
+  Project -> Map RulesRef Rules -> Map StageId StageResults -> IO (Map StageId (Map ItemId [Text]))
 spell proj rules results = Map.traverseWithKey spellStage results
   where
     stages = famStages (prFamily proj)
@@ -615,8 +742,11 @@ spell proj rules results = Map.traverseWithKey spellStage results
       Just r -> do
         let keyed = [(i, unbound f) | (i, rx) <- Map.toList res, f <- rxForms rx]
         evos <- rulesApply r [core | (_, (_, core, _)) <- keyed]
-        let spelled = zipWith (\(i, (l, _, t)) evo -> (i, map (hyphenate l t . renderForm) (take 1 (evoOutputs evo))))
-                              keyed evos
+        let spelled =
+              zipWith
+                (\(i, (l, _, t)) evo -> (i, map (hyphenate l t . renderForm) (take 1 (evoOutputs evo))))
+                keyed
+                evos
         pure (Map.union (Map.fromListWith (flip (++)) spelled) (const [] <$> res))
 
 spelledAt :: Built -> Bool -> StageId -> ItemId -> Maybe [Text]
@@ -626,13 +756,19 @@ spelledAt b regular s i =
 -- | Every @expect@ that the build fails to reproduce.
 checkExpectations :: Built -> [Text]
 checkExpectations b =
-  [ i <> " at " <> s <> ": expected " <> want <> ", got "
+  [ i
+      <> " at "
+      <> s
+      <> ": expected "
+      <> want
+      <> ", got "
       <> maybe "nothing (no reflex)" (T.intercalate " ~ ") got
   | it <- Map.elems (prItems (bProject b))
   , let i = itId it
   , (s, want) <- Map.toList (itExpect it)
   , let got = spelledAt b False s i
-  , maybe True (want `notElem`) got ]
+  , maybe True (want `notElem`) got
+  ]
 
 -- | @irregular@ events whose form the rules now produce anyway.
 redundantIrregulars :: Built -> [Text]
@@ -641,49 +777,75 @@ redundantIrregulars b =
   | (s, res) <- Map.toList (bActual b)
   , (i, rx) <- Map.toList res
   , any ("irregular" `T.isPrefixOf`) (rxEvents rx)
-  , rxRuleOutput rx == rxForms rx ]
+  , rxRuleOutput rx == rxForms rx
+  ]
 
 -- | Problems in the forms a stage gives: U+FFFD, which Brassica puts in
 -- place of a grapheme a categories block doesn't declare; graphemes the
 -- stage's rules never declare, such as a multigraph made by a rule written
 -- without spaces (@x r / xx@); and the sequences the stage forbids.
 outputWarnings :: Map RulesRef Rules -> Built -> [Text]
-outputWarnings rules b = concat
-  [ [ s <> ": U+FFFD, in place of a grapheme a categories block doesn't declare, in " <> few bad
-    | let bad = [(i, f) | (i, f) <- forms, "\xFFFD" `T.isInfixOf` f], not (null bad) ]
-      ++ [ s <> ": U+FFFD in the spelling of " <> few bad
-         | let bad = [ (i, t) | (i, ts) <- maybe [] Map.toList (Map.lookup s (bSpelled b))
-                              , t <- ts, "\xFFFD" `T.isInfixOf` t ]
-         , not (null bad) ]
-      ++ [ s <> ": " <> g <> " is not declared in the rules, but is in " <> few bad
-         | not (null (inventoryOf stRules))
-         , g <- nub (concat (concatMap rxForms (Map.elems res)))
-         , g /= "\xFFFD", not (Set.member g declared)
-         , let bad = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx, g `elem` f] ]
-      ++ [ s <> ": the alphabet has no letter " <> c <> ", which is in " <> few bad
-         | Just st <- [Map.lookup s stages], not (null (stAlphabet st))
-         , let unknown = [ (i, t, u) | (i, ts) <- maybe [] Map.toList (Map.lookup s (bSpelled b))
-                                     , t <- take 1 ts, u <- snd (sortKey (stAlphabet st) t) ]
-         , c <- nub [u | (_, _, u) <- unknown]
-         , let bad = nub [(i, t) | (i, t, u) <- unknown, u == c] ]
-      ++ [ s <> ": " <> fbText fb <> " is forbidden, but is in " <> few bad
-         | fb <- maybe [] stForbid (Map.lookup s stages)
-         , let bad = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx, forbidden fb f]
-         , not (null bad) ]
-  | (s, res) <- Map.toList (bActual b)
-  , let forms = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx]
-        -- A stage is checked only if its rules declare their graphemes.
-        inventoryOf field = concat [ rulesInventory r
-                                   | Just ref <- [Map.lookup s stages >>= field]
-                                   , Just r <- [Map.lookup ref rules] ]
-        declared = Set.fromList $
-          famGraphemes fam ++ maybeToList (famBoundary fam)
-            ++ inventoryOf stRules ++ inventoryOf stMorphophonology ]
+outputWarnings rules b =
+  concat
+    [ [ s <> ": U+FFFD, in place of a grapheme a categories block doesn't declare, in " <> few bad
+      | let bad = [(i, f) | (i, f) <- forms, "\xFFFD" `T.isInfixOf` f]
+      , not (null bad)
+      ]
+        ++ [ s <> ": U+FFFD in the spelling of " <> few bad
+           | let bad =
+                   [ (i, t)
+                   | (i, ts) <- maybe [] Map.toList (Map.lookup s (bSpelled b))
+                   , t <- ts
+                   , "\xFFFD" `T.isInfixOf` t
+                   ]
+           , not (null bad)
+           ]
+        ++ [ s <> ": " <> g <> " is not declared in the rules, but is in " <> few bad
+           | not (null (inventoryOf stRules))
+           , g <- nub (concat (concatMap rxForms (Map.elems res)))
+           , g /= "\xFFFD"
+           , not (Set.member g declared)
+           , let bad = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx, g `elem` f]
+           ]
+        ++ [ s <> ": the alphabet has no letter " <> c <> ", which is in " <> few bad
+           | Just st <- [Map.lookup s stages]
+           , not (null (stAlphabet st))
+           , let unknown =
+                   [ (i, t, u)
+                   | (i, ts) <- maybe [] Map.toList (Map.lookup s (bSpelled b))
+                   , t <- take 1 ts
+                   , u <- snd (sortKey (stAlphabet st) t)
+                   ]
+           , c <- nub [u | (_, _, u) <- unknown]
+           , let bad = nub [(i, t) | (i, t, u) <- unknown, u == c]
+           ]
+        ++ [ s <> ": " <> fbText fb <> " is forbidden, but is in " <> few bad
+           | fb <- maybe [] stForbid (Map.lookup s stages)
+           , let bad = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx, forbidden fb f]
+           , not (null bad)
+           ]
+    | (s, res) <- Map.toList (bActual b)
+    , let forms = [(i, renderForm f) | (i, rx) <- Map.toList res, f <- rxForms rx]
+          -- A stage is checked only if its rules declare their graphemes.
+          inventoryOf field =
+            concat
+              [ rulesInventory r
+              | Just ref <- [Map.lookup s stages >>= field]
+              , Just r <- [Map.lookup ref rules]
+              ]
+          declared =
+            Set.fromList $
+              famGraphemes fam
+                ++ maybeToList (famBoundary fam)
+                ++ inventoryOf stRules
+                ++ inventoryOf stMorphophonology
+    ]
   where
     fam = prFamily (bProject b)
     stages = famStages fam
-    few bad = T.intercalate ", " [f <> " (" <> i <> ")" | (i, f) <- take 5 bad]
-      <> (if length bad > 5 then ", and " <> T.pack (show (length bad - 5)) <> " more" else "")
+    few bad =
+      T.intercalate ", " [f <> " (" <> i <> ")" | (i, f) <- take 5 bad]
+        <> (if length bad > 5 then ", and " <> T.pack (show (length bad - 5)) <> " more" else "")
     -- Boundaries are ignored, so that a sequence is found across a
     -- morpheme boundary, but # doesn't match where a bound form attaches.
     forbidden Forbid {..} f =
@@ -692,8 +854,9 @@ outputWarnings rules b = concat
         isBoundary g = Just g == famBoundary fam
         open = maybe False isBoundary
         core = filter (not . isBoundary) f
-        fits xs = fbGraphemes `isPrefixOf` xs
-          && (not fbEnd || (length xs == length fbGraphemes && not (open (listToMaybe (reverse f)))))
+        fits xs =
+          fbGraphemes `isPrefixOf` xs
+            && (not fbEnd || (length xs == length fbGraphemes && not (open (listToMaybe (reverse f)))))
 
 -- | Problems that make a boundary symbol misbehave: Brassica replaces
 -- undeclared graphemes with U+FFFD, and a bound item without a @-@ is
@@ -702,13 +865,23 @@ boundaryWarnings :: Project -> Map RulesRef Rules -> [Text]
 boundaryWarnings proj rules = case famBoundary (prFamily proj) of
   Nothing -> []
   Just b ->
-    [ s <> ": the boundary " <> b <> " is not declared in " <> renderRulesRef ref
+    [ s
+        <> ": the boundary "
+        <> b
+        <> " is not declared in "
+        <> renderRulesRef ref
         <> "; Brassica will replace it with U+FFFD"
     | (s, st) <- Map.toList (famStages (prFamily proj))
-    , Just ref <- [stRules st, stMorphophonology st], Just r <- [Map.lookup ref rules]
-    , let gs = rulesGraphemes r, not (null gs), b `notElem` gs ]
-      ++
-    [ itId it <> ": bound, but its form has no - to mark where it attaches"
-    | it <- Map.elems (prItems proj), itBound it
-    , BForm t <- [itBuild it]
-    , not (T.null (T.filter (/= '*') t)), not ("-" `T.isInfixOf` t) ]
+    , Just ref <- [stRules st, stMorphophonology st]
+    , Just r <- [Map.lookup ref rules]
+    , let gs = rulesGraphemes r
+    , not (null gs)
+    , b `notElem` gs
+    ]
+      ++ [ itId it <> ": bound, but its form has no - to mark where it attaches"
+         | it <- Map.elems (prItems proj)
+         , itBound it
+         , BForm t <- [itBuild it]
+         , not (T.null (T.filter (/= '*') t))
+         , not ("-" `T.isInfixOf` t)
+         ]

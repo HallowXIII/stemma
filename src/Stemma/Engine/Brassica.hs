@@ -14,39 +14,46 @@ import Stemma.Engine
 import Stemma.Types (RulesRef (..), renderRulesRef)
 
 brassicaEngine :: Engine
-brassicaEngine = Engine
-  { engineName = "brassica"
-  , engineLoad = load
-  , engineTokenise = \gs t ->
-      either (Left . T.pack . errorBundlePretty) (Right . map T.pack)
-        (tokeniseWord (map T.unpack gs) (T.unpack t))
-  , engineOutline = outline
-  , engineInline = Just inline
-  }
+brassicaEngine =
+  Engine
+    { engineName = "brassica"
+    , engineLoad = load
+    , engineTokenise = \gs t ->
+        either
+          (Left . T.pack . errorBundlePretty)
+          (Right . map T.pack)
+          (tokeniseWord (map T.unpack gs) (T.unpack t))
+    , engineOutline = outline
+    , engineInline = Just inline
+    }
 
 type Statements = SoundChanges Expanded GraphemeList
 
 load :: RulesRef -> B.ByteString -> Either T.Text Rules
 load ref bytes = do
   text <- either (const (Left (here "not valid UTF-8"))) Right (decodeUtf8' bytes)
-  parsed <- either (Left . here . T.pack . errorBundlePretty) Right
-    (parseSoundChanges (T.unpack text))
+  parsed <-
+    either
+      (Left . here . T.pack . errorBundlePretty)
+      Right
+      (parseSoundChanges (T.unpack text))
   expanded <- either (Left . here . expandError) Right (expandSoundChanges parsed)
   (before, statements) <- selectSegment (rrSegment ref) expanded
-  pure Rules
-    { rulesGraphemes = map T.pack (activeGraphemes before statements)
-    , rulesInventory = map T.pack (inventory before statements)
-    , rulesApply = pure . map (evolve statements)
-    }
+  pure
+    Rules
+      { rulesGraphemes = map T.pack (activeGraphemes before statements)
+      , rulesInventory = map T.pack (inventory before statements)
+      , rulesApply = pure . map (evolve statements)
+      }
   where
     here msg = renderRulesRef ref <> ": " <> msg
 
     selectSegment Nothing scs = Right ([], scs)
     selectSegment (Just n) scs =
       let segs = splitReports scs
-      in if n <= length segs
-           then Right (concat (take (n - 1) segs), segs !! (n - 1))
-           else Left (here ("has only " <> T.pack (show (length segs)) <> " segment(s)"))
+      in  if n <= length segs
+            then Right (concat (take (n - 1) segs), segs !! (n - 1))
+            else Left (here ("has only " <> T.pack (show (length segs)) <> " segment(s)"))
 
 -- | A rule given inline: parsed and expanded once, then applied to forms.
 -- Without a categories block of its own it sees the graphemes as they are.
@@ -95,16 +102,18 @@ inventory before seg
   | all fst lists = []
   | otherwise = nub (concatMap snd lists)
   where
-    lists = take 1 (reverse [(nr, gs) | DeclS (GraphemeList nr gs) <- before])
-      ++ [(nr, gs) | DeclS (GraphemeList nr gs) <- seg]
+    lists =
+      take 1 (reverse [(nr, gs) | DeclS (GraphemeList nr gs) <- before])
+        ++ [(nr, gs) | DeclS (GraphemeList nr gs) <- seg]
 
 evolve :: Statements -> Form -> Evolution
 evolve statements form = case applyChanges statements (map T.unpack form) of
   [] -> Evolution [form] []
-  logs@(l : _) -> Evolution
-    { evoOutputs = nub [map T.pack w | Just w <- map getOutput logs]
-    , evoSteps = mapMaybe step (derivations l)
-    }
+  logs@(l : _) ->
+    Evolution
+      { evoOutputs = nub [map T.pack w | Just w <- map getOutput logs]
+      , evoSteps = mapMaybe step (derivations l)
+      }
   where
     step (ActionApplied st out) = Just (Step (T.pack (plaintext' st)) (map T.pack <$> out))
     step (ReportWord _) = Nothing

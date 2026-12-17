@@ -40,13 +40,15 @@ stemmaTyp =
 -- | The manifest that makes a directory with @stemma.typ@ a Typst package,
 -- of this version of stemma.
 packageToml :: ByteString
-packageToml = encodeUtf8 $ T.unlines
-  [ "[package]"
-  , "name = \"stemma\""
-  , "version = \"" <> T.pack (showVersion version) <> "\""
-  , "entrypoint = \"stemma.typ\""
-  , "description = \"Typst helpers for a stemma build\""
-  ]
+packageToml =
+  encodeUtf8 $
+    T.unlines
+      [ "[package]"
+      , "name = \"stemma\""
+      , "version = \"" <> T.pack (showVersion version) <> "\""
+      , "entrypoint = \"stemma.typ\""
+      , "description = \"Typst helpers for a stemma build\""
+      ]
 
 -- | How a document imports the package.
 packageImport :: Text
@@ -60,7 +62,9 @@ packageDirectory = do
   custom <- lookupEnv "TYPST_PACKAGE_PATH"
   packages <- case custom of
     Just p | not (null p) -> pure p
-    _ | os == "darwin" -> (</> "Library" </> "Application Support" </> "typst" </> "packages") <$> getHomeDirectory
+    _
+      | os == "darwin" ->
+          (</> "Library" </> "Application Support" </> "typst" </> "packages") <$> getHomeDirectory
       | otherwise -> (</> "packages") <$> getXdgDirectory XdgData "typst"
   pure (packages </> "local" </> "stemma" </> showVersion version)
 
@@ -71,20 +75,24 @@ dictionaryFile stage = "dictionary-" <> T.unpack stage <> ".typ"
 -- given place (a path, or the package) and reading the lexicon from the
 -- given path (relative to the document).
 dictionaryTyp :: Project -> StageId -> Text -> FilePath -> Text
-dictionaryTyp proj stage from lexicon = T.unlines
-  [ "// The " <> name <> " dictionary, written by `stemma typst --stage " <> stage <> "`."
-  , "// stemma won't overwrite it (without --force), so edit it freely."
-  , "#import " <> str from <> ": stemma"
-  , "#let (reflex, notes, entry, dictionary, paradigm) = stemma(json(" <> str (T.pack lexicon) <> "))"
-  , ""
-  , "#set document(title: " <> str (name <> " dictionary") <> ")"
-  , "#heading(" <> str name <> ")"
-  , ""
-  , "#dictionary(" <> str stage <> ")"
-  ]
+dictionaryTyp proj stage from lexicon =
+  T.unlines
+    [ "// The " <> name <> " dictionary, written by `stemma typst --stage " <> stage <> "`."
+    , "// stemma won't overwrite it (without --force), so edit it freely."
+    , "#import " <> str from <> ": stemma"
+    , "#let (reflex, notes, entry, dictionary, paradigm) = stemma(json(" <> str (T.pack lexicon) <> "))"
+    , ""
+    , "#set document(title: " <> str (name <> " dictionary") <> ")"
+    , "#heading(" <> str name <> ")"
+    , ""
+    , "#dictionary(" <> str stage <> ")"
+    ]
   where
     name = maybe stage stName (Map.lookup stage (famStages (prFamily proj)))
-    str t = "\"" <> T.concatMap (\c -> if c `elem` ['"', '\\'] then T.pack ['\\', c] else T.singleton c) t <> "\""
+    str t =
+      "\""
+        <> T.concatMap (\c -> if c `elem` ['"', '\\'] then T.pack ['\\', c] else T.singleton c) t
+        <> "\""
 
 -- | The path from one directory to a file, both absolute, going up with
 -- @..@ where needed. It is written into a Typst document, so its parts

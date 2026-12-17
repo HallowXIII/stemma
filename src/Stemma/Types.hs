@@ -38,12 +38,12 @@ module Stemma.Types
   ) where
 
 import Control.Monad (forM_, when)
-import Data.Foldable (toList)
-import Data.List (nub)
 import Data.Aeson
 import Data.Aeson.Key qualified as Key
 import Data.Aeson.KeyMap qualified as KM
 import Data.Aeson.Types (Parser)
+import Data.Foldable (toList)
+import Data.List (nub)
 import Data.Map.Strict (Map)
 import Data.Map.Strict qualified as Map
 import Data.Maybe (catMaybes, isJust)
@@ -125,7 +125,8 @@ instance FromJSON Forbid where
         end = length ws > 1 && last ws == "#"
         gs = (if end then init else id) (if start then drop 1 ws else ws)
     when (null gs) $ fail ("forbidden sequence " <> show t <> " has no graphemes")
-    when ("#" `elem` gs) $ fail ("forbidden sequence " <> show t <> ": # marks a word edge, so it can only come first or last")
+    when ("#" `elem` gs) $
+      fail ("forbidden sequence " <> show t <> ": # marks a word edge, so it can only come first or last")
     pure (Forbid t start gs end)
 
 instance FromJSON Family where
@@ -135,7 +136,9 @@ instance FromJSON Family where
     (famGraphemes, famBoundary, famInternalBoundaries) <- case notation of
       Nothing -> pure ([], Nothing, True)
       Just n -> flip (withObject "notation") n $ \no ->
-        (,,) <$> no .:? "graphemes" .!= [] <*> (no .:? "boundary" >>= traverse boundary)
+        (,,)
+          <$> no .:? "graphemes" .!= []
+          <*> (no .:? "boundary" >>= traverse boundary)
           <*> no .:? "internal-boundaries" .!= True
     famStages <- o .: "stages"
     pure Family {..}
@@ -157,10 +160,13 @@ instance FromJSON Stage where
     stForbid <- o .:? "forbid" .!= []
     -- One string, with commas between letters, spares quoting the letters
     -- YAML reads as booleans (n, y).
-    stAlphabet <- map T.words <$> (o .:? "alphabet" >>= \case
-      Nothing -> pure []
-      Just (String t) -> pure (T.splitOn "," t)
-      Just v -> traverse (name "letter") =<< parseJSON v)
+    stAlphabet <-
+      map T.words
+        <$> ( o .:? "alphabet" >>= \case
+                Nothing -> pure []
+                Just (String t) -> pure (T.splitOn "," t)
+                Just v -> traverse (name "letter") =<< parseJSON v
+            )
     let graphemes = concat stAlphabet
     when (any null stAlphabet) $ fail "a letter of the alphabet is empty"
     forM_ (nub [g | g <- graphemes, length (filter (== g) graphemes) > 1]) $ \g ->
@@ -268,7 +274,7 @@ instance FromJSON Paradigm where
     pdExclude <- o .:? "exclude" .!= []
     pdLost <- traverse oneOrMany =<< o .:? "lost" .!= Map.empty
     pdBecomes <- traverse (name "paradigm name") =<< o .:? "becomes" .!= Map.empty
-    pdCite <- o .:! "cite"   -- `cite: ~` is the bare form, not no cite
+    pdCite <- o .:! "cite" -- `cite: ~` is the bare form, not no cite
     pdEvents <- o .:? "events" .!= []
     pdProperties <- traverse (name "property value") =<< o .:? "properties" .!= Map.empty
     pure Paradigm {..}
@@ -304,18 +310,25 @@ cellDef v = case v of
       let (conts, reforms) = partitionBy isContinues objs
       cont <- case conts of
         [] -> pure Nothing
-        [c] -> withObject "cell continuation" (\o -> do
-                 forM_ (KM.keys o) $ \k -> when (k /= "continues") $
-                   fail ("`continues` takes no other keys, but has `" <> Key.toString k <> "`")
-                 Just <$> (name "cell name" =<< o .: "continues")) c
+        [c] ->
+          withObject
+            "cell continuation"
+            ( \o -> do
+                forM_ (KM.keys o) $ \k ->
+                  when (k /= "continues") $
+                    fail ("`continues` takes no other keys, but has `" <> Key.toString k <> "`")
+                Just <$> (name "cell name" =<< o .: "continues")
+            )
+            c
         _ -> fail "a cell may continue only one cell"
       ats <- traverse reform reforms
       pure (CellDef parts ats cont)
     isContinues = \case Object o -> KM.member "continues" o; _ -> False
     partitionBy f xs = (filter f xs, filter (not . f) xs)
     reform = withObject "cell re-forming" $ \o -> do
-      forM_ ["base", "stem"] $ \k -> when (KM.member k o) $
-        fail ("`" <> show k <> "` belongs to an entry's cells, not a paradigm's")
+      forM_ ["base", "stem"] $ \k ->
+        when (KM.member k o) $
+          fail ("`" <> show k <> "` belongs to an entry's cells, not a paradigm's")
       s <- o .: "at"
       parts <- maybe (pure [PBase]) template (KM.lookup "morph" o)
       pure (s, parts)
@@ -433,24 +446,28 @@ instance FromJSON CellOverride where
       coStem <- o .:? "stem"
       when (coBase /= Nothing && coStem /= Nothing) $
         fail "a cell may have `base` or `stem`, not both"
-      coMorph <- traverse template (KM.lookup "morph" o)   -- `morph: ~` is the bare base
+      coMorph <- traverse template (KM.lookup "morph" o) -- `morph: ~` is the bare base
       coAt <- o .:? "at"
       coContinues <- traverse (name "cell name") =<< o .:? "continues"
       -- With `at`, `continues` is for the change of paradigm at that
       -- stage only, and takes nothing else.
-      when (coAt /= Nothing && coContinues /= Nothing && (coBase, coStem, isJust coMorph) /= (Nothing, Nothing, False)) $
-        fail "`continues` with `at` takes no `base`, `stem` or `morph`"
+      when
+        ( coAt /= Nothing
+            && coContinues /= Nothing
+            && (coBase, coStem, isJust coMorph) /= (Nothing, Nothing, False)
+        )
+        $ fail "`continues` with `at` takes no `base`, `stem` or `morph`"
       pure CellOverride {..}
     _ -> (\t -> CellOverride Nothing Nothing (Just t) Nothing Nothing) <$> template v
 
 data Source
   = SBase ItemId
-  | SMorph ItemId [Part]
-  -- ^ The base, and a template with exactly one 'PBase'.
+  | -- | The base, and a template with exactly one 'PBase'.
+    SMorph ItemId [Part]
   | SCell ItemId Text
   | SCompound [ItemId]
-  | SLoan StageId ItemId (Maybe RulesRef)
-  -- ^ Donor stage, donor item, adaptation rules.
+  | -- | Donor stage, donor item, adaptation rules.
+    SLoan StageId ItemId (Maybe RulesRef)
   deriving (Show)
 
 data Event = Event
@@ -467,23 +484,23 @@ data AnalogyChange = Replace [(Text, Text)] | ByRule Text
   deriving (Show)
 
 data EventKind
-  = Analogy AnalogyChange (Maybe Text)
-  -- ^ The change, and the model of the analogy.
+  = -- | The change, and the model of the analogy.
+    Analogy AnalogyChange (Maybe Text)
   | Reform
-  | Loan StageId (Maybe ItemId) (Maybe RulesRef)
-  -- ^ Donor stage, donor item (default: the same item), adaptation rules.
-  | Irregular Text (Maybe Text)
-  -- ^ Form, reason.
-  | Repattern Text (Maybe Text)
-  -- ^ New paradigm, and new stem as written at the stage. On an entry;
-  -- "Stemma.Load" turns it into 'Rebuild' events on the cells.
-  | Rebuild (Maybe Text) ItemId [Part] Text
-  -- ^ Rebuild from a template: a stem as written (or else the base's form
-  -- entering the stage), the base, the template, and a description. Not
-  -- written by hand.
-  | Continue ItemId
-  -- ^ Take another item's form entering the stage, as it is: a cell
-  -- continuing one of the previous paradigm. Not written by hand.
+  | -- | Donor stage, donor item (default: the same item), adaptation rules.
+    Loan StageId (Maybe ItemId) (Maybe RulesRef)
+  | -- | Form, reason.
+    Irregular Text (Maybe Text)
+  | -- | New paradigm, and new stem as written at the stage. On an entry;
+    -- "Stemma.Load" turns it into 'Rebuild' events on the cells.
+    Repattern Text (Maybe Text)
+  | -- | Rebuild from a template: a stem as written (or else the base's form
+    -- entering the stage), the base, the template, and a description. Not
+    -- written by hand.
+    Rebuild (Maybe Text) ItemId [Part] Text
+  | -- | Take another item's form entering the stage, as it is: a cell
+    -- continuing one of the previous paradigm. Not written by hand.
+    Continue ItemId
   deriving (Show)
 
 eventKindName :: EventKind -> Text
@@ -584,7 +601,8 @@ parseEntryBody enId = withObject "entry" $ \o -> do
   enParadigm <- traverse (name "paradigm name") =<< o .:? "paradigm"
   enBound <- o .:? "bound"
   cellsRaw <- o .:? "cells" .!= KM.empty
-  enCells <- concat <$> traverse (\(k, v) -> map (Key.toText k,) <$> cellOverrides v) (KM.toList cellsRaw)
+  enCells <-
+    concat <$> traverse (\(k, v) -> map (Key.toText k,) <$> cellOverrides v) (KM.toList cellsRaw)
   enNotes <- o .:? "notes"
   enProperties <- o .:? "properties" .!= Map.empty
   enDerivatives <- o .:? "derivatives" .!= []
@@ -621,7 +639,10 @@ instance FromJSON Source where
       (Just b, Nothing, Just c, Nothing, Nothing) -> pure (SCell b c)
       (Nothing, Nothing, Nothing, Just xs, Nothing) -> pure (SCompound xs)
       (Nothing, Nothing, Nothing, Nothing, Just l) ->
-        withObject "loan source" (\lo -> SLoan <$> lo .: "from" <*> (name "id" =<< lo .: "id") <*> lo .:? "adapt") l
+        withObject
+          "loan source"
+          (\lo -> SLoan <$> lo .: "from" <*> (name "id" =<< lo .: "id") <*> lo .:? "adapt")
+          l
       _ -> fail "source must be one of {base}, {base, morph}, {base, cell}, {compound}, {loan}"
 
 instance FromJSON Event where
@@ -652,11 +673,16 @@ instance FromJSON Fate where
 
 instance FromJSON Expect where
   parseJSON (String t) = pure (Expect (Just t) Map.empty)
-  parseJSON v = withObject "expected forms" (\o -> do
-    let cells = KM.toList (KM.delete "form" o)
-    exForm <- o .:? "form"
-    exCells <- Map.fromList <$> traverse (\(k, c) -> (Key.toText k,) <$> parseJSON c) cells
-    pure Expect {..}) v
+  parseJSON v =
+    withObject
+      "expected forms"
+      ( \o -> do
+          let cells = KM.toList (KM.delete "form" o)
+          exForm <- o .:? "form"
+          exCells <- Map.fromList <$> traverse (\(k, c) -> (Key.toText k,) <$> parseJSON c) cells
+          pure Expect {..}
+      )
+      v
 
 instance FromJSON CatShift where
   parseJSON = withObject "category shift" $ \o ->

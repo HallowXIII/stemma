@@ -39,8 +39,11 @@ findShifts proj fromPat toPat =
   , leaf <- leaves
   , let path = dropWhile (/= itStage it) (reverse (ancestorsOrSelf stages leaf))
   , isAncestorOrSelf stages (itStage it) leaf
-  , ((ta, sa, base), (tc, sc, _)) <- pairs (collapse (fromBase it ++ [(t, s, Nothing) | s <- path, Just t <- [categoryAt proj it s]]))
-  , globMatch fromPat ta, globMatch toPat tc ]
+  , ((ta, sa, base), (tc, sc, _)) <-
+      pairs (collapse (fromBase it ++ [(t, s, Nothing) | s <- path, Just t <- [categoryAt proj it s]]))
+  , globMatch fromPat ta
+  , globMatch toPat tc
+  ]
   where
     stages = famStages (prFamily proj)
     leaves = [s | (s, st) <- Map.toList stages, stCurrent st]
@@ -48,9 +51,14 @@ findShifts proj fromPat toPat =
       BSource (SBase b) -> baseAt it [b]
       BSource (SCell b c) -> baseAt it [b <> "." <> c, b]
       _ -> []
-    baseAt it bs = take 1
-      [ (t, itStage it, Just b)
-      | b <- bs, Just bi <- [Map.lookup b (prItems proj)], Just t <- [categoryAt proj bi (itStage it)] ]
+    baseAt it bs =
+      take
+        1
+        [ (t, itStage it, Just b)
+        | b <- bs
+        , Just bi <- [Map.lookup b (prItems proj)]
+        , Just t <- [categoryAt proj bi (itStage it)]
+        ]
     -- Where the derivative keeps its base's category, the derivative's own
     -- is the one shown.
     collapse (x@(tx, _, bx) : y@(ty, _, _) : rest)
