@@ -1,6 +1,7 @@
-# Formatting for stemma's Haskell, checked by the reviewer agent. See
-# docs/guidelines.md §2. Chosen to stay close to how the code
-# was already written: two-space indent, leading commas, `-- ^` field docs.
+# Formatting for stemma's Haskell, checked by CI before it builds and by
+# the reviewer agent. See docs/guidelines.md §2. Chosen to stay close to
+# how the code was already written: two-space indent, leading commas,
+# `-- ^` field docs.
 #
 #   fourmolu -i $(git ls-files '*.hs')            # format everything
 #   fourmolu --mode check $(git ls-files '*.hs')  # what CI runs
