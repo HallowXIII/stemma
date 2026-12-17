@@ -55,7 +55,8 @@ resolve b raw = do
       iid = T.strip idPart
       proj = bProject b
       root = prRootStage proj
-  it <- maybe (Left ("unknown item in reference {" <> raw <> "}")) Right (Map.lookup iid (prItems proj))
+  it <-
+    maybe (Left ("unknown item in reference {" <> raw <> "}")) Right (Map.lookup iid (prItems proj))
   let stage = if T.null stagePart then itStage it else T.strip (T.drop 1 stagePart)
       results = if regular then bRegular b else bActual b
       phon = map (showForm proj) . rxForms <$> (Map.lookup stage results >>= Map.lookup iid)
@@ -63,16 +64,25 @@ resolve b raw = do
         | phonemic || stage == root = phon
         | otherwise = spelledAt b regular stage iid
   fs <- case forms of
-    Nothing | Map.member stage (bActual b) ->
-      Left ("{" <> raw <> "}: " <> iid <> " has no reflex at " <> stage
-            <> (if regular then "" else " (add ! for the would-be form)"))
+    Nothing
+      | Map.member stage (bActual b) ->
+          Left
+            ( "{"
+                <> raw
+                <> "}: "
+                <> iid
+                <> " has no reflex at "
+                <> stage
+                <> (if regular then "" else " (add ! for the would-be form)")
+            )
     Nothing -> Left ("{" <> raw <> "}: unknown stage " <> stage)
     Just [] -> Left ("{" <> raw <> "}: " <> iid <> " was deleted by the rules at " <> stage)
     Just xs -> Right xs
-  pure RForm
-    { rfText = T.intercalate " ~ " fs
-    , rfRef = T.strip raw
-    , rfItem = iid
-    , rfStage = stage
-    , rfStar = stage == root
-    }
+  pure
+    RForm
+      { rfText = T.intercalate " ~ " fs
+      , rfRef = T.strip raw
+      , rfItem = iid
+      , rfStage = stage
+      , rfStar = stage == root
+      }

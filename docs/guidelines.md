@@ -41,7 +41,10 @@ leave it better than you found it, but keep large clean-ups (splitting
 1. **Must:** code is formatted with fourmolu, using `fourmolu.yaml` at the
    root: `fourmolu -i $(git ls-files '*.hs')`. It is in the dev shell
    (`nix develop`). Without Nix, install the version the dev shell pins
-   (`fourmolu --version`), since versions format differently.
+   (`fourmolu --version`), since versions format differently. CI checks
+   the formatting before it builds, with the version pinned in
+   `.github/workflows/build.yml`. When nixpkgs moves to a new fourmolu,
+   update that pin, and reformat in a commit of its own.
 2. **Must:** `cabal build all --enable-tests` gives no warnings under
    `-Wall`. Don't silence a warning with a pragma; fix it.
 3. **Must:** `cabal test` passes. It builds the Romance example and every

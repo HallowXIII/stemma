@@ -48,9 +48,7 @@ main = do
   -- Files and output are UTF-8 whatever the locale, which on Windows is a
   -- legacy code page; so is its console, until told otherwise.
   setLocaleEncoding utf8
-#if defined(mingw32_HOST_OS)
-  setConsoleOutputCP 65001
-#endif
+  consoleUtf8
   Opts {..} <- execParser (info (opts <**> helper) (progDesc "Computed etymological lexicons"))
   case optCommand of
     -- Only parses the file, so it works while the project doesn't build.
@@ -68,28 +66,65 @@ main = do
         writeTypst optDir proj stage (fromMaybe optDir out) force package
     cmd -> buildAnd optDir cmd
   where
-    opts = Opts
-      <$> strOption (long "dir" <> short 'd' <> metavar "DIR" <> value "." <> showDefault
-                     <> help "Project directory")
-      <*> hsubparser
-        ( command "build" (info (Build <$> switch (long "strict" <> help "Fail on warnings too"))
-                                (progDesc "Compute all forms; write build/lexicon.json, trace.json, forms.tsv and diff.txt"))
-       <> command "shifts" (info (Shifts <$> strArgument (metavar "FROM") <*> strArgument (metavar "TO"))
-                                 (progDesc "List category shifts matching FROM > TO (* is a wildcard)"))
-       <> command "paradigm" (info (Paradigm <$> strArgument (metavar "ROOT") <*> strArgument (metavar "STAGE"))
-                                   (progDesc "Show a root's paradigm at a stage"))
-       <> command "history" (info (History <$> strArgument (metavar "ID") <*> strArgument (metavar "STAGE"))
-                                  (progDesc "Show a form's history along the path to a stage"))
-       <> command "trace" (info (Trace <$> strArgument (metavar "ID") <*> optional (strArgument (metavar "STAGE")))
-                                (progDesc "Show an item's rule trace, optionally along one stage path"))
-       <> command "rules" (info (Outline <$> strArgument (metavar "FILE" <> help "Relative to DIR; - for stdin"))
-                                (progDesc "Parse a rules file and print its segments and statements as JSON"))
-       <> command "typst" (info (Typst
-              <$> optional (strOption (long "stage" <> metavar "STAGE" <> help "Also write dictionary-STAGE.typ"))
-              <*> optional (strOption (long "out" <> metavar "OUT" <> help "Where to write them (default: DIR)"))
-              <*> switch (long "force" <> help "Overwrite an existing dictionary document")
-              <*> switch (long "package" <> help "Install stemma.typ as the Typst package @local/stemma instead"))
-                              (progDesc "Write stemma.typ (or install it as a package), and a dictionary document for a stage")) )
+    opts =
+      Opts
+        <$> strOption
+          ( long "dir"
+              <> short 'd'
+              <> metavar "DIR"
+              <> value "."
+              <> showDefault
+              <> help "Project directory"
+          )
+        <*> hsubparser
+          ( command
+              "build"
+              ( info
+                  (Build <$> switch (long "strict" <> help "Fail on warnings too"))
+                  (progDesc "Compute all forms; write build/lexicon.json, trace.json, forms.tsv and diff.txt")
+              )
+              <> command
+                "shifts"
+                ( info
+                    (Shifts <$> strArgument (metavar "FROM") <*> strArgument (metavar "TO"))
+                    (progDesc "List category shifts matching FROM > TO (* is a wildcard)")
+                )
+              <> command
+                "paradigm"
+                ( info
+                    (Paradigm <$> strArgument (metavar "ROOT") <*> strArgument (metavar "STAGE"))
+                    (progDesc "Show a root's paradigm at a stage")
+                )
+              <> command
+                "history"
+                ( info
+                    (History <$> strArgument (metavar "ID") <*> strArgument (metavar "STAGE"))
+                    (progDesc "Show a form's history along the path to a stage")
+                )
+              <> command
+                "trace"
+                ( info
+                    (Trace <$> strArgument (metavar "ID") <*> optional (strArgument (metavar "STAGE")))
+                    (progDesc "Show an item's rule trace, optionally along one stage path")
+                )
+              <> command
+                "rules"
+                ( info
+                    (Outline <$> strArgument (metavar "FILE" <> help "Relative to DIR; - for stdin"))
+                    (progDesc "Parse a rules file and print its segments and statements as JSON")
+                )
+              <> command
+                "typst"
+                ( info
+                    ( Typst
+                        <$> optional (strOption (long "stage" <> metavar "STAGE" <> help "Also write dictionary-STAGE.typ"))
+                        <*> optional (strOption (long "out" <> metavar "OUT" <> help "Where to write them (default: DIR)"))
+                        <*> switch (long "force" <> help "Overwrite an existing dictionary document")
+                        <*> switch (long "package" <> help "Install stemma.typ as the Typst package @local/stemma instead")
+                    )
+                    (progDesc "Write stemma.typ (or install it as a package), and a dictionary document for a stage")
+                )
+          )
 
 buildAnd :: FilePath -> Command -> IO ()
 buildAnd dir cmd = do
@@ -108,8 +143,20 @@ buildAnd dir cmd = do
       let found = findShifts proj from to
       when (null found) $ TIO.putStrLn "no matching shifts"
       forM_ found $ \Shift {..} ->
-        TIO.putStrLn $ shItem <> "  [" <> shLine <> "]  "
-          <> fst shFrom <> " (" <> maybe "" (<> ", ") shBase <> snd shFrom <> ") > " <> fst shTo <> " (" <> snd shTo <> ")"
+        TIO.putStrLn $
+          shItem
+            <> "  ["
+            <> shLine
+            <> "]  "
+            <> fst shFrom
+            <> " ("
+            <> maybe "" (<> ", ") shBase
+            <> snd shFrom
+            <> ") > "
+            <> fst shTo
+            <> " ("
+            <> snd shTo
+            <> ")"
     Paradigm i s -> mapM_ TIO.putStrLn =<< orDie (paradigmView built i s)
     History i s -> mapM_ TIO.putStrLn =<< orDie (historyView built i s)
     Trace i s -> mapM_ TIO.putStrLn =<< orDie (traceView built i s)
@@ -131,8 +178,9 @@ installPackage = do
 -- alone if it exists, unless forced.
 writeTypst :: FilePath -> Project -> Maybe Text -> FilePath -> Bool -> Bool -> IO ()
 writeTypst dir proj stage out force package = do
-  forM_ stage $ \s -> unless (Map.member s (famStages (prFamily proj))) $
-    orDie (Left ["unknown stage " <> s])
+  forM_ stage $ \s ->
+    unless (Map.member s (famStages (prFamily proj))) $
+      orDie (Left ["unknown stage " <> s])
   createDirectoryIfMissing True out
   unless package $ do
     B.writeFile (out </> "stemma.typ") stemmaTyp
@@ -151,9 +199,19 @@ writeTypst dir proj stage out force package = do
         -- Typst reads only files under the compiled file's directory unless
         -- given a --root.
         when (".." `isPrefixOf` path) $
-          putStrLn ("  it reads " <> path <> ", so compile it with typst's --root set to a directory above both")
+          putStrLn
+            ("  it reads " <> path <> ", so compile it with typst's --root set to a directory above both")
   built <- doesFileExist (dir </> "build" </> "lexicon.json")
-  unless built $ putStrLn "note: the documents read build/lexicon.json; run `stemma build` to write it"
+  unless built $
+    putStrLn "note: the documents read build/lexicon.json; run `stemma build` to write it"
+
+-- | Set the console to UTF-8, which only Windows needs.
+consoleUtf8 :: IO ()
+#if defined(mingw32_HOST_OS)
+consoleUtf8 = setConsoleOutputCP 65001
+#else
+consoleUtf8 = pure ()
+#endif
 
 orDie :: Either [Text] a -> IO a
 orDie = \case

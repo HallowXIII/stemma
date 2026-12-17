@@ -26,8 +26,14 @@ data Opts = Opts
 main :: IO ()
 main = do
   setLocaleEncoding utf8
-  Opts {..} <- execParser (info (opts <**> helper)
-    (progDesc "Serve the stemma browser UI for a project, with rebuild-on-demand. Binds to localhost only."))
+  Opts {..} <-
+    execParser
+      ( info
+          (opts <**> helper)
+          ( progDesc
+              "Serve the stemma browser UI for a project, with rebuild-on-demand. Binds to localhost only."
+          )
+      )
   project <- canonicalizePath optDir
   hasFamily <- doesFileExist (project </> "family.yaml")
   unless hasFamily $ do
@@ -39,12 +45,24 @@ main = do
   hFlush stdout
   runSettings (setHost "127.0.0.1" (setPort optPort defaultSettings)) (app env)
   where
-    opts = Opts
-      <$> strOption (long "dir" <> short 'd' <> metavar "DIR" <> value "." <> showDefault
-                     <> help "Project directory")
-      <*> option auto (long "port" <> short 'p' <> metavar "PORT" <> value 8737 <> showDefault)
-      <*> optional (strOption (long "ui" <> metavar "FILE"
-                     <> help "Serve this index.html instead of the built-in one (for working on the UI)"))
+    opts =
+      Opts
+        <$> strOption
+          ( long "dir"
+              <> short 'd'
+              <> metavar "DIR"
+              <> value "."
+              <> showDefault
+              <> help "Project directory"
+          )
+        <*> option auto (long "port" <> short 'p' <> metavar "PORT" <> value 8737 <> showDefault)
+        <*> optional
+          ( strOption
+              ( long "ui"
+                  <> metavar "FILE"
+                  <> help "Serve this index.html instead of the built-in one (for working on the UI)"
+              )
+          )
     readPage f = do
       exists <- doesFileExist f
       if exists then Just <$> B.readFile f else pure Nothing

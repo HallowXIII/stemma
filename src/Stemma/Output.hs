@@ -70,48 +70,63 @@ writeBuild outDir b = case lexiconJson b of
 -- of @lexicon.json@, which Typst loads whole. A stage with none of them is
 -- left out, and so is an item with no stages left.
 traceJson :: Built -> Value
-traceJson b = object
-  [ Key.fromText i .= object [Key.fromText s .= object ps | (s, ps) <- stages]
-  | i <- prItemOrder (bProject b)
-  , let stages =
-          [ (s, ps)
-          | s <- bStageOrder b
-          , Just rx <- [Map.lookup s (bActual b) >>= Map.lookup i]
-          , let ps = reflexTrace rx
-          , not (null ps) ]
-  , not (null stages) ]
+traceJson b =
+  object
+    [ Key.fromText i .= object [Key.fromText s .= object ps | (s, ps) <- stages]
+    | i <- prItemOrder (bProject b)
+    , let stages =
+            [ (s, ps)
+            | s <- bStageOrder b
+            , Just rx <- [Map.lookup s (bActual b) >>= Map.lookup i]
+            , let ps = reflexTrace rx
+            , not (null ps)
+            ]
+    , not (null stages)
+    ]
   where
-    reflexTrace rx = catMaybes
-      [ "origin" .=? (if rxOrigin rx == Inherited then Nothing else Just (T.toLower (T.pack (show (rxOrigin rx)))))
-      , "events" .=? nonEmpty (rxEvents rx)
-      , "input" .=? (renderForm <$> rxInput rx)
-      , "trace" .=? nonEmpty (map stepJson (rxSteps rx))
-      ]
-    stepJson st = object
-      [ "rule" .= stepRule st, "result" .= fmap renderForm (stepResult st) ]
+    reflexTrace rx =
+      catMaybes
+        [ "origin"
+            .=? (if rxOrigin rx == Inherited then Nothing else Just (T.toLower (T.pack (show (rxOrigin rx)))))
+        , "events" .=? nonEmpty (rxEvents rx)
+        , "input" .=? (renderForm <$> rxInput rx)
+        , "trace" .=? nonEmpty (map stepJson (rxSteps rx))
+        ]
+    stepJson st =
+      object
+        ["rule" .= stepRule st, "result" .= fmap renderForm (stepResult st)]
 
 lexiconJson :: Built -> Either [Text] Value
 lexiconJson b = do
   let proj = bProject b
       fam = prFamily proj
       stages = famStages fam
-  items <- collect
-    [ itemJson b it | i <- prItemOrder proj, let it = prItems proj Map.! i ]
-  pure $ object
-    [ "family" .= famName fam
-    , "root" .= prRootStage proj
-    , "stages" .= [ object
-                      [ "id" .= s, "name" .= stName st, "abbr" .= stAbbr st
-                      , "parent" .= stParent st, "current" .= stCurrent st
-                      , "rules" .= fmap renderRulesRef (stRules st)
-                      , "morphophonology" .= fmap renderRulesRef (stMorphophonology st)
-                      , "orthography" .= fmap renderRulesRef (stOrthography st) ]
-                  | s <- bStageOrder b, let st = stages Map.! s ]
-    , "items" .= object [Key.fromText (itId it) .= v | (it, v) <- items]
-    , "paradigms" .= Map.map paradigmJson (prParadigms proj)
-    , "order" .= prItemOrder proj
-    , "warnings" .= bWarnings b
-    ]
+  items <-
+    collect
+      [itemJson b it | i <- prItemOrder proj, let it = prItems proj Map.! i]
+  pure $
+    object
+      [ "family" .= famName fam
+      , "root" .= prRootStage proj
+      , "stages"
+          .= [ object
+                 [ "id" .= s
+                 , "name" .= stName st
+                 , "abbr" .= stAbbr st
+                 , "parent" .= stParent st
+                 , "current" .= stCurrent st
+                 , "rules" .= fmap renderRulesRef (stRules st)
+                 , "morphophonology" .= fmap renderRulesRef (stMorphophonology st)
+                 , "orthography" .= fmap renderRulesRef (stOrthography st)
+                 ]
+             | s <- bStageOrder b
+             , let st = stages Map.! s
+             ]
+      , "items" .= object [Key.fromText (itId it) .= v | (it, v) <- items]
+      , "paradigms" .= Map.map paradigmJson (prParadigms proj)
+      , "order" .= prItemOrder proj
+      , "warnings" .= bWarnings b
+      ]
   where
     collect xs = case partitionEithers xs of
       ([], ok) -> Right ok
@@ -125,37 +140,45 @@ itemJson b it = do
   notes <- forM (itNotes it) $ \case
     Always n -> render n
     From m -> object <$> forM (Map.toList m) (\(s, n) -> (Key.fromText s .=) <$> render n)
-  pure . (it,) $ sparse
-    [ "kind" .=? Just (kindName (itKind it))
-    , "bound" .=? (if itBound it then Just True else Nothing)
-    , "owner" .=? itOwner it
-    , "gloss" .=? glossAt proj it (itStage it)
-    , "formed" .=? Just (itStage it)
-    , "source" .=? sourceText proj it
-    , "cells" .=? nonEmpty (itCells it)
-    , "paradigm" .=? itParadigm it
-    , "repatterns" .=? nonEmpty [object ["at" .= s, "paradigm" .= p] | (s, p) <- itRepatterns it]
-    , "cite" .=? cite
-    , "properties" .=? properties
-    , "allomorphs" .=? allomorphs
-    , "continues" .=? (if null continues then Nothing else Just (object continues))
-    , "variant_of" .=? fmap fst variant
-    , "variant" .=? fmap snd variant
-    , "notes" .=? notes
-    , "category" .=? nonEmpty [object ["at" .= csAt c, "is" .= csIs c] | c <- itCategory it]
-    , "fate" .=? (if Map.null (itFate it) then Nothing else Just (Map.map fateJson (itFate it)))
-    , "reflexes" .=? Just (object
-        [ Key.fromText s .= r
-        | (s, r) <- Map.toList reflexes
-        , s == itStage it || (parentOf s >>= (`Map.lookup` reflexes)) /= Just r ])
-    ]
+  pure . (it,) $
+    sparse
+      [ "kind" .=? Just (kindName (itKind it))
+      , "bound" .=? (if itBound it then Just True else Nothing)
+      , "owner" .=? itOwner it
+      , "gloss" .=? glossAt proj it (itStage it)
+      , "formed" .=? Just (itStage it)
+      , "source" .=? sourceText proj it
+      , "cells" .=? nonEmpty (itCells it)
+      , "paradigm" .=? itParadigm it
+      , "repatterns" .=? nonEmpty [object ["at" .= s, "paradigm" .= p] | (s, p) <- itRepatterns it]
+      , "cite" .=? cite
+      , "properties" .=? properties
+      , "allomorphs" .=? allomorphs
+      , "continues" .=? (if null continues then Nothing else Just (object continues))
+      , "variant_of" .=? fmap fst variant
+      , "variant" .=? fmap snd variant
+      , "notes" .=? notes
+      , "category" .=? nonEmpty [object ["at" .= csAt c, "is" .= csIs c] | c <- itCategory it]
+      , "fate" .=? (if Map.null (itFate it) then Nothing else Just (Map.map fateJson (itFate it)))
+      , "reflexes"
+          .=? Just
+            ( object
+                [ Key.fromText s .= r
+                | (s, r) <- Map.toList reflexes
+                , s == itStage it || (parentOf s >>= (`Map.lookup` reflexes)) /= Just r
+                ]
+            )
+      ]
   where
     -- Every stage where the item exists, as written or regularly: the
     -- stage it was formed at and the stages below it, and where a cell is
     -- joined on another line, the stages below that.
-    reflexes = Map.fromList
-      [ (s, reflexJson s) | s <- bStageOrder b
-      , Map.member (itId it) (regularAt s) || Map.member (itId it) (actualAt s) ]
+    reflexes =
+      Map.fromList
+        [ (s, reflexJson s)
+        | s <- bStageOrder b
+        , Map.member (itId it) (regularAt s) || Map.member (itId it) (actualAt s)
+        ]
     -- The item a cell continues, at each stage where it does.
     continues = [Key.fromText s .= x | Event {evAt = s, evKind = Continue x} <- itEvents it]
     parentOf s = Map.lookup s (famStages (prFamily proj)) >>= stParent
@@ -165,15 +188,27 @@ itemJson b it = do
       | null (itCells it) = Nothing
       | otherwise =
           let cited = Map.fromList [(s, citedAt proj it s) | s <- Map.keys reflexes]
-          in Just (object [ Key.fromText s .= c | (s, c) <- Map.toList cited
-                          , s == itStage it || (parentOf s >>= (`Map.lookup` cited)) /= Just c ])
+          in  Just
+                ( object
+                    [ Key.fromText s .= c
+                    | (s, c) <- Map.toList cited
+                    , s == itStage it || (parentOf s >>= (`Map.lookup` cited)) /= Just c
+                    ]
+                )
     -- The properties in force, at the stages where they change, as for
     -- the citation.
     properties =
       let at = Map.fromList [(s, propertiesAt proj it s) | s <- Map.keys reflexes]
-      in if all Map.null at then Nothing
-         else Just (object [ Key.fromText s .= m | (s, m) <- Map.toList at
-                           , s == itStage it || (parentOf s >>= (`Map.lookup` at)) /= Just m ])
+      in  if all Map.null at
+            then Nothing
+            else
+              Just
+                ( object
+                    [ Key.fromText s .= m
+                    | (s, m) <- Map.toList at
+                    , s == itStage it || (parentOf s >>= (`Map.lookup` at)) /= Just m
+                    ]
+                )
     -- A cell named CELL~label: its main cell and label.
     variant = case (itKind it, itOwner it) of
       (KCell, Just o) -> case splitVariant (T.drop (T.length o + 1) (itId it)) of
@@ -185,13 +220,20 @@ itemJson b it = do
     -- stage are the affix's own reflexes.
     allomorphs
       | Map.null (itAllomorphs it) = Nothing
-      | otherwise = Just (object
-        [ Key.fromText s .= [ sparse
-            [ "after" .=? (case c of Just (After gs) -> Just gs; _ -> Nothing)
-            , "before" .=? (case c of Just (Before gs) -> Just gs; _ -> Nothing)
-            , "form" .=? (case itBuild (prItems proj Map.! x) of BForm t -> Just t; _ -> Nothing) ]
-          | (c, x) <- als ]
-        | (s, als) <- Map.toList (itAllomorphs it) ])
+      | otherwise =
+          Just
+            ( object
+                [ Key.fromText s
+                    .= [ sparse
+                           [ "after" .=? (case c of Just (After gs) -> Just gs; _ -> Nothing)
+                           , "before" .=? (case c of Just (Before gs) -> Just gs; _ -> Nothing)
+                           , "form" .=? (case itBuild (prItems proj Map.! x) of BForm t -> Just t; _ -> Nothing)
+                           ]
+                       | (c, x) <- als
+                       ]
+                | (s, als) <- Map.toList (itAllomorphs it)
+                ]
+            )
     regularAt s = fromMaybe Map.empty (Map.lookup s (bRegular b))
     actualAt s = fromMaybe Map.empty (Map.lookup s (bActual b))
     -- A field is left out when it repeats its default: @spelled@ and
@@ -204,17 +246,18 @@ itemJson b it = do
           spelled = spelledAt b False s (itId it)
           regularSpelled = spelledAt b True s (itId it)
           differing def x = if x == def then Nothing else x
-      in sparse
-        [ "forms" .=? forms
-        , "lost" .=? (if forms == Nothing then Just True else Nothing)
-        , "spelled" .=? differing forms spelled
-        , "regular" .=? (if forms == Nothing then regular else differing forms regular)
-        , "regular_spelled" .=? differing (maybe regular Just spelled) regularSpelled
-        , "category" .=? categoryAt proj it s
-        , "gloss" .=? differing (glossAt proj it (itStage it)) (glossAt proj it s)
-        , "sort" .=? (if null alphabet then Nothing else fst . sortKey alphabet <$> (spelled >>= listToMaybe))
-        ]
-      where alphabet = maybe [] stAlphabet (Map.lookup s (famStages (prFamily proj)))
+      in  sparse
+            [ "forms" .=? forms
+            , "lost" .=? (if forms == Nothing then Just True else Nothing)
+            , "spelled" .=? differing forms spelled
+            , "regular" .=? (if forms == Nothing then regular else differing forms regular)
+            , "regular_spelled" .=? differing (maybe regular Just spelled) regularSpelled
+            , "category" .=? categoryAt proj it s
+            , "gloss" .=? differing (glossAt proj it (itStage it)) (glossAt proj it s)
+            , "sort" .=? (if null alphabet then Nothing else fst . sortKey alphabet <$> (spelled >>= listToMaybe))
+            ]
+      where
+        alphabet = maybe [] stAlphabet (Map.lookup s (famStages (prFamily proj)))
     fateJson = \case
       Lost -> toJSON ("lost" :: Text)
       ReplacedBy x -> object ["replaced-by" .= x]
@@ -231,22 +274,33 @@ nonEmpty xs = if null xs then Nothing else Just xs
 
 -- | The result of 'engineOutline' as JSON, for @stemma rules@.
 outlineJson :: Either OutlineError [[RuleStatement]] -> Text
-outlineJson = TL.toStrict . TLE.decodeUtf8 . P.encodePretty' P.defConfig {P.confIndent = P.Spaces 2} . \case
-  Left OutlineError {..} -> object
-    [ "ok" .= False, "error" .= oeMessage
-    , "line" .= fmap fst oePosition, "column" .= fmap snd oePosition ]
-  Right segs -> object
-    [ "ok" .= True
-    , "segments" .= [[object ["kind" .= rsKind r, "text" .= rsText r] | r <- seg] | seg <- segs] ]
+outlineJson =
+  TL.toStrict . TLE.decodeUtf8 . P.encodePretty' P.defConfig {P.confIndent = P.Spaces 2} . \case
+    Left OutlineError {..} ->
+      object
+        [ "ok" .= False
+        , "error" .= oeMessage
+        , "line" .= fmap fst oePosition
+        , "column" .= fmap snd oePosition
+        ]
+    Right segs ->
+      object
+        [ "ok" .= True
+        , "segments" .= [[object ["kind" .= rsKind r, "text" .= rsText r] | r <- seg] | seg <- segs]
+        ]
 
 paradigmJson :: ParadigmDef -> Value
-paradigmJson pf = object
-  [ "dimensions" .= [ object ["name" .= dmName d, "members" .= [m | (m, _) <- dmMembers d, (_, Nothing) <- [splitVariant m]]]
-                    | d <- pfDimensions pf ]
-  -- with the cells joined later, after those formed with the paradigm
-  , "cells" .= (formed ++ nub [c | (c, _, _) <- pfAt pf, c `notElem` formed])
-  , "lost" .= pfLost pf
-  ]
+paradigmJson pf =
+  object
+    [ "dimensions"
+        .= [ object
+               ["name" .= dmName d, "members" .= [m | (m, _) <- dmMembers d, (_, Nothing) <- [splitVariant m]]]
+           | d <- pfDimensions pf
+           ]
+    , -- with the cells joined later, after those formed with the paradigm
+      "cells" .= (formed ++ nub [c | (c, _, _) <- pfAt pf, c `notElem` formed])
+    , "lost" .= pfLost pf
+    ]
   where
     formed = map fst (pfCells pf)
 
@@ -279,11 +333,13 @@ sourceText proj it = case itBuild it of
 
 -- | One line per item and stage: @id, stage, spelled, phonemic@.
 formsTsv :: Built -> Text
-formsTsv b = T.unlines
-  [ T.intercalate "\t" [i, s, T.intercalate " ~ " sp, T.intercalate " ~ " (map renderForm (rxForms rx))]
-  | (s, res) <- Map.toList (bActual b)
-  , (i, rx) <- Map.toList res
-  , let sp = fromMaybe [] (spelledAt b False s i) ]
+formsTsv b =
+  T.unlines
+    [ T.intercalate "\t" [i, s, T.intercalate " ~ " sp, T.intercalate " ~ " (map renderForm (rxForms rx))]
+    | (s, res) <- Map.toList (bActual b)
+    , (i, rx) <- Map.toList res
+    , let sp = fromMaybe [] (spelledAt b False s i)
+    ]
 
 -- | A form that differs between two builds.
 data Change = Change
@@ -294,7 +350,8 @@ data Change = Change
 
 data ChangeKind
   = Respelled Text Text
-  | Rephonemicised Text Text  -- ^ the spelling is unchanged
+  | -- | the spelling is unchanged
+    Rephonemicised Text Text
   | New Text
   | Gone Text
 
@@ -303,10 +360,12 @@ diffForms old new =
   [ Change s i kind
   | k@(s, i) <- Map.keys (Map.union o n)
   , Map.lookup k o /= Map.lookup k n
-  , Just kind <- [describe (Map.lookup k o) (Map.lookup k n)] ]
+  , Just kind <- [describe (Map.lookup k o) (Map.lookup k n)]
+  ]
   where
-    parse t = Map.fromList
-      [ ((s, i), (sp, ph)) | l <- T.lines t, [i, s, sp, ph] <- [T.splitOn "\t" l] ]
+    parse t =
+      Map.fromList
+        [((s, i), (sp, ph)) | l <- T.lines t, [i, s, sp, ph] <- [T.splitOn "\t" l]]
     o = parse old
     n = parse new
     describe (Just (a, pa)) (Just (c, pc))
@@ -318,11 +377,12 @@ diffForms old new =
 
 -- | A line of @diff.txt@.
 renderChange :: Change -> Text
-renderChange Change {..} = chStage <> "  " <> chItem <> ": " <> case chKind of
-  Respelled a c -> a <> " → " <> c
-  Rephonemicised a c -> "/" <> a <> "/ → /" <> c <> "/"
-  New c -> "new: " <> c
-  Gone a -> "gone (was " <> a <> ")"
+renderChange Change {..} =
+  chStage <> "  " <> chItem <> ": " <> case chKind of
+    Respelled a c -> a <> " → " <> c
+    Rephonemicised a c -> "/" <> a <> "/ → /" <> c <> "/"
+    New c -> "new: " <> c
+    Gone a -> "gone (was " <> a <> ")"
 
 -- | What @build@ prints about the diff. Up to 20 changes are listed; beyond
 -- that, the counts per stage and the changes to forms the text depends on
@@ -338,18 +398,22 @@ diffSummary b = \case
           : [ "  " <> s <> ": " <> counts here
             | s <- bStageOrder b
             , let here = filter ((== s) . chStage) cs
-            , not (null here) ]
+            , not (null here)
+            ]
           ++ (if null quoted then [] else "of which quoted or expected:" : map (("  " <>) . renderChange) quoted)
           ++ ["full list in build/diff.txt"]
-      where
-        pinned = pinnedForms b
-        quoted = [c | c <- cs, Set.member (chStage c, chItem c) pinned]
+    where
+      pinned = pinnedForms b
+      quoted = [c | c <- cs, Set.member (chStage c, chItem c) pinned]
   where
-    counts here = T.intercalate ", "
-      [ tshow k <> " " <> label
-      | (label, p) <- [("changed", changed), ("new", isNew), ("gone", isGone)]
-      , let k = length (filter (p . chKind) here)
-      , k > 0 ]
+    counts here =
+      T.intercalate
+        ", "
+        [ tshow k <> " " <> label
+        | (label, p) <- [("changed", changed), ("new", isNew), ("gone", isGone)]
+        , let k = length (filter (p . chKind) here)
+        , k > 0
+        ]
     changed = \case Respelled {} -> True; Rephonemicised {} -> True; _ -> False
     isNew = \case New {} -> True; _ -> False
     isGone = \case Gone {} -> True; _ -> False
@@ -361,18 +425,21 @@ diffSummary b = \case
 buildReport :: Built -> Maybe [Change] -> ([Text], [Text])
 buildReport b diff =
   ( diffSummary b diff
-  , map ("warning: " <>) (bWarnings b) ++ map ("MISMATCH: " <>) (checkExpectations b) )
+  , map ("warning: " <>) (bWarnings b) ++ map ("MISMATCH: " <>) (checkExpectations b)
+  )
 
 -- | The forms the text depends on: every @expect@, and every form quoted in
 -- notes. Notes that fail to render are skipped; the build reports them.
 pinnedForms :: Built -> Set (StageId, ItemId)
-pinnedForms b = Set.fromList $
-  [ (s, itId it) | it <- items, s <- Map.keys (itExpect it) ]
-  ++ [ (rfStage, rfItem)
-     | it <- items
-     , Just ns <- [itNotes it]
-     , n <- case ns of Always t -> [t]; From m -> Map.elems m
-     , Right runs <- [renderNotes b n]
-     , RForm {..} <- runs ]
+pinnedForms b =
+  Set.fromList $
+    [(s, itId it) | it <- items, s <- Map.keys (itExpect it)]
+      ++ [ (rfStage, rfItem)
+         | it <- items
+         , Just ns <- [itNotes it]
+         , n <- case ns of Always t -> [t]; From m -> Map.elems m
+         , Right runs <- [renderNotes b n]
+         , RForm {..} <- runs
+         ]
   where
     items = Map.elems (prItems (bProject b))

@@ -19,14 +19,17 @@ import Text.Printf (printf)
 sortKey :: [[Text]] -> Text -> (Text, [Text])
 sortKey alphabet = go [] [] []
   where
-    graphemes = sortOn (Down . T.length . fst)
-      [(g, (i, j)) | (i, letter) <- zip [0 :: Int ..] alphabet, (j, g) <- zip [0 :: Int ..] letter]
+    graphemes =
+      sortOn
+        (Down . T.length . fst)
+        [(g, (i, j)) | (i, letter) <- zip [0 :: Int ..] alphabet, (j, g) <- zip [0 :: Int ..] letter]
     missing = length alphabet
     go primary ties unknown t = case T.uncons t of
       Nothing -> (T.pack (concat (reverse primary) <> " " <> concat (reverse ties)), reverse unknown)
       Just (c, rest) -> case [(g, p) | (g, p) <- graphemes, g `T.isPrefixOf` t] of
         (g, (i, j)) : _ -> go (printf "%03d" i : primary) (printf "%02d" j : ties) unknown (T.drop (T.length g) t)
         []
-          | isLetter c || isMark c -> go (printf "%03d" missing : primary) ("00" : ties) (T.singleton c : unknown) rest
+          | isLetter c || isMark c ->
+              go (printf "%03d" missing : primary) ("00" : ties) (T.singleton c : unknown) rest
           | otherwise -> go primary ties unknown rest
     isMark c = generalCategory c `elem` [NonSpacingMark, SpacingCombiningMark, EnclosingMark]

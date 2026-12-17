@@ -18,8 +18,13 @@ import Data.Text qualified as T
 import Data.Text.Encoding (decodeUtf8Lenient)
 import Data.Time.Clock.POSIX (utcTimeToPOSIXSeconds)
 import System.Directory
-  ( canonicalizePath, doesDirectoryExist, doesFileExist, getModificationTime, listDirectory
-  , pathIsSymbolicLink )
+  ( canonicalizePath
+  , doesDirectoryExist
+  , doesFileExist
+  , getModificationTime
+  , listDirectory
+  , pathIsSymbolicLink
+  )
 import System.FilePath (makeRelative, splitDirectories, (</>))
 
 import Stemma.Sources (isInputDir)

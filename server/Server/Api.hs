@@ -56,39 +56,49 @@ newEnv :: FilePath -> IO (Maybe ByteString) -> IO Env
 newEnv project index = Env project index <$> newMVar () <*> newMVar Nothing
 
 app :: Env -> Application
-app env req respond = respond =<< case (requestMethod req, pathInfo req) of
-  ("GET", []) -> page
-  ("GET", ["index.html"]) -> page
-  ("GET", ["api", "lexicon"]) -> file (buildDir </> "lexicon.json") jsonType
-  ("GET", ["api", "trace"]) -> file (buildDir </> "trace.json") jsonType
-  ("GET", ["api", "diff"]) -> file (buildDir </> "diff.txt") "text/plain; charset=utf-8"
-  ("GET", ["api", "rules"]) -> filesJson =<< rulesFiles project
-  ("GET", ["api", "sources"]) -> filesJson =<< yamlFiles project
-  ("GET", ["api", "status"]) -> status
-  ("POST", ["api", "build"]) -> locked (json status200 . runJson "stemma-server: build" <$> buildProject env)
-  ("POST", ["api", "outline"]) -> do
-    o <- body
-    let content = fromMaybe "" (text "content" o)
-    pure (send status200 jsonType (BL.fromStrict (encodeUtf8 (outlineJson (engineOutline brassicaEngine content)))))
-  ("POST", ["api", "preview"]) -> body >>= \o -> do
-    p <- maybe (pure Nothing) (sourcePath project) (text "file" o)
-    case p of
-      Nothing -> pure (failure status400 "not a rules or YAML file in this project")
-      Just path -> locked $ do
-        let content = fromMaybe "" (text "content" o)
-        r <- preview env (Map.singleton (relative path) (encodeUtf8 content)) []
-        json status200 . object <$> previewJson env "stemma-server: preview" r
-  ("POST", ["api", "changeset"]) -> body >>= locked . changeset env
-  ("POST", ["api", "stage-rules"]) -> body >>= locked . stageRules env
-  ("PUT", ["api", route]) | route `elem` ["rules", "source"] -> body >>= \o -> locked $ do
-    p <- maybe (pure Nothing) ((if route == "rules" then rulesPath else sourcePath) project) (text "file" o)
-    exists <- maybe (pure False) doesFileExist p
-    case (p, text "content" o) of
-      (Just path, Just content) | exists -> do
-        B.writeFile path (encodeUtf8 content)
-        pure (json status200 (object ["ok" .= True]))
-      _ -> pure (failure status400 "not a file this server can edit")
-  _ -> pure notFound
+app env req respond =
+  respond =<< case (requestMethod req, pathInfo req) of
+    ("GET", []) -> page
+    ("GET", ["index.html"]) -> page
+    ("GET", ["api", "lexicon"]) -> file (buildDir </> "lexicon.json") jsonType
+    ("GET", ["api", "trace"]) -> file (buildDir </> "trace.json") jsonType
+    ("GET", ["api", "diff"]) -> file (buildDir </> "diff.txt") "text/plain; charset=utf-8"
+    ("GET", ["api", "rules"]) -> filesJson =<< rulesFiles project
+    ("GET", ["api", "sources"]) -> filesJson =<< yamlFiles project
+    ("GET", ["api", "status"]) -> status
+    ("POST", ["api", "build"]) -> locked (json status200 . runJson "stemma-server: build" <$> buildProject env)
+    ("POST", ["api", "outline"]) -> do
+      o <- body
+      let content = fromMaybe "" (text "content" o)
+      pure
+        ( send
+            status200
+            jsonType
+            (BL.fromStrict (encodeUtf8 (outlineJson (engineOutline brassicaEngine content))))
+        )
+    ("POST", ["api", "preview"]) ->
+      body >>= \o -> do
+        p <- maybe (pure Nothing) (sourcePath project) (text "file" o)
+        case p of
+          Nothing -> pure (failure status400 "not a rules or YAML file in this project")
+          Just path -> locked $ do
+            let content = fromMaybe "" (text "content" o)
+            r <- preview env (Map.singleton (relative path) (encodeUtf8 content)) []
+            json status200 . object <$> previewJson env "stemma-server: preview" r
+    ("POST", ["api", "changeset"]) -> body >>= locked . changeset env
+    ("POST", ["api", "stage-rules"]) -> body >>= locked . stageRules env
+    ("PUT", ["api", route])
+      | route `elem` ["rules", "source"] ->
+          body >>= \o -> locked $ do
+            p <-
+              maybe (pure Nothing) ((if route == "rules" then rulesPath else sourcePath) project) (text "file" o)
+            exists <- maybe (pure False) doesFileExist p
+            case (p, text "content" o) of
+              (Just path, Just content) | exists -> do
+                B.writeFile path (encodeUtf8 content)
+                pure (json status200 (object ["ok" .= True]))
+              _ -> pure (failure status400 "not a file this server can edit")
+    _ -> pure notFound
   where
     project = envProject env
     buildDir = project </> "build"
@@ -97,8 +107,11 @@ app env req respond = respond =<< case (requestMethod req, pathInfo req) of
     body = do
       b <- strictRequestBody req
       pure (case A.decode b of Just (Object o) -> o; _ -> KM.empty)
-    page = maybe (failure status404 "index.html not found; build first") (send status200 "text/html; charset=utf-8" . BL.fromStrict)
-      <$> envIndex env
+    page =
+      maybe
+        (failure status404 "index.html not found; build first")
+        (send status200 "text/html; charset=utf-8" . BL.fromStrict)
+        <$> envIndex env
     file path ctype = do
       exists <- doesFileExist path
       if exists
@@ -133,7 +146,7 @@ failedRun errs = Run [] (map ("error: " <>) errs) False Nothing
 reportRun :: Built -> Maybe [Change] -> Maybe (Value, Value, [Change]) -> Run
 reportRun b diff products =
   let (out, err) = buildReport b diff
-  in Run out err (null (checkExpectations b)) products
+  in  Run out err (null (checkExpectations b)) products
 
 -- | Build the project and write @build/@, as @stemma build@ does.
 buildProject :: Env -> IO Run
@@ -141,8 +154,9 @@ buildProject env = do
   built <- either (pure . Left) (build brassicaEngine) =<< loadProject (envProject env)
   case built of
     Left errs -> pure (failedRun errs)
-    Right b -> either failedRun (\diff -> reportRun b diff Nothing)
-      <$> writeBuild (envProject env </> "build") b
+    Right b ->
+      either failedRun (\diff -> reportRun b diff Nothing)
+        <$> writeBuild (envProject env </> "build") b
 
 -- | Build the project with some files written and others deleted, in
 -- memory. The diff is against the current @build/forms.tsv@.
@@ -192,12 +206,13 @@ runFields command Run {..} =
 previewJson :: Env -> Text -> Run -> IO [Pair]
 previewJson env command r = do
   ms <- baseline env
-  pure $ runFields command r ++
-    [ "lexicon" .= fmap (\(l, _, _) -> l) (runProducts r)
-    , "traces" .= fmap (\(_, t, _) -> t) (runProducts r)
-    , "diff" .= fmap (\(_, _, d) -> map renderChange d) (runProducts r)
-    , "baseline_mismatches" .= ms
-    ]
+  pure $
+    runFields command r
+      ++ [ "lexicon" .= fmap (\(l, _, _) -> l) (runProducts r)
+         , "traces" .= fmap (\(_, t, _) -> t) (runProducts r)
+         , "diff" .= fmap (\(_, _, d) -> map renderChange d) (runProducts r)
+         , "baseline_mismatches" .= ms
+         ]
 
 -- * Editing files
 
@@ -206,7 +221,10 @@ previewJson env command r = do
 -- apply: bool}@. With @apply@, the change is made only if the copy built
 -- and every file in @expect@ still has the text the change was based on.
 changeset :: Env -> A.Object -> IO Response
-changeset env o = case (orEmpty "writes" (Object KM.empty), orEmpty "deletes" (Array mempty), orEmpty "expect" (Object KM.empty)) of
+changeset env o = case ( orEmpty "writes" (Object KM.empty)
+                       , orEmpty "deletes" (Array mempty)
+                       , orEmpty "expect" (Object KM.empty)
+                       ) of
   (Object writes, Array deletes, Object expect) -> do
     let keys m = [String (Key.toText k) | k <- KM.keys m]
     bad <- firstM (fmap isNothing . valuePath) (keys writes ++ toList deletes ++ keys expect)
@@ -220,9 +238,15 @@ changeset env o = case (orEmpty "writes" (Object KM.empty), orEmpty "deletes" (A
         | otherwise -> do
             stale <- firstM changed [(Key.toText k, t) | (k, String t) <- KM.toList expect]
             case stale of
-              Just (rel, _) -> pure $ json status409 (object
-                [ "error" .= (rel <> " changed on disk since this was prepared; reload and try again")
-                , "conflict" .= rel ])
+              Just (rel, _) ->
+                pure $
+                  json
+                    status409
+                    ( object
+                        [ "error" .= (rel <> " changed on disk since this was prepared; reload and try again")
+                        , "conflict" .= rel
+                        ]
+                    )
               Nothing -> do
                 -- Every path was checked above.
                 ws <- forM [(Key.toText k, t) | (k, String t) <- KM.toList writes] $ \(k, t) -> do
@@ -231,8 +255,11 @@ changeset env o = case (orEmpty "writes" (Object KM.empty), orEmpty "deletes" (A
                 ds <- forM [s | String s <- toList deletes] $ \k -> do
                   Just p <- sourcePath project k
                   pure p
-                r <- preview env (Map.fromList [(makeRelative project p, encodeUtf8 t) | (p, t) <- ws])
-                       (map (makeRelative project) ds)
+                r <-
+                  preview
+                    env
+                    (Map.fromList [(makeRelative project p, encodeUtf8 t) | (p, t) <- ws])
+                    (map (makeRelative project) ds)
                 -- The baseline is of the files before the change.
                 fields <- previewJson env "stemma-server: changeset" r
                 let apply = maybe False truthy (KM.lookup "apply" o) && isJust (runProducts r)
@@ -268,7 +295,8 @@ stageRules env o = do
   path <- maybe (pure Nothing) (rulesPath project) rel
   case (stage, rel, path, KM.lookup "content" o) of
     (Just s, Just r, Just p, content)
-      | not (T.null s), Just c <- maybe (Just "") asText content -> do
+      | not (T.null s)
+      , Just c <- maybe (Just "") asText content -> do
           exists <- doesFileExist p
           if exists
             then pure (failure status400 (r <> " already exists; choose another name"))
@@ -277,11 +305,18 @@ stageRules env o = do
               case addStageRules family s r of
                 Left e -> pure (failure status400 e)
                 Right newFamily -> do
-                  run <- preview env
-                    (Map.fromList [("family.yaml", encodeUtf8 newFamily), (makeRelative project p, encodeUtf8 c)]) []
+                  run <-
+                    preview
+                      env
+                      (Map.fromList [("family.yaml", encodeUtf8 newFamily), (makeRelative project p, encodeUtf8 c)])
+                      []
                   case runProducts run of
-                    Nothing -> pure (failure status400
-                      ("the project wouldn't build with this change:\n" <> T.unlines (runErr run)))
+                    Nothing ->
+                      pure
+                        ( failure
+                            status400
+                            ("the project wouldn't build with this change:\n" <> T.unlines (runErr run))
+                        )
                     Just _ -> do
                       createDirectoryIfMissing True (takeDirectory p)
                       B.writeFile p (encodeUtf8 c)
@@ -300,11 +335,14 @@ jsonType :: ByteString
 jsonType = "application/json; charset=utf-8"
 
 send :: Status -> ByteString -> BL.ByteString -> Response
-send st ctype bytes = responseLBS st
-  [ (hContentType, ctype)
-  , (hContentLength, encodeUtf8 (T.pack (show (BL.length bytes))))
-  , (hCacheControl, "no-store") ]
-  bytes
+send st ctype bytes =
+  responseLBS
+    st
+    [ (hContentType, ctype)
+    , (hContentLength, encodeUtf8 (T.pack (show (BL.length bytes))))
+    , (hCacheControl, "no-store")
+    ]
+    bytes
 
 json :: A.ToJSON a => Status -> a -> Response
 json st = send st jsonType . encode

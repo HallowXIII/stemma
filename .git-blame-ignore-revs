@@ -1,0 +1,6 @@
+# Formatting-only commits, for git blame --ignore-revs-file (GitHub
+# reads this file by itself). Locally:
+#   git config blame.ignoreRevsFile .git-blame-ignore-revs
+
+# style: format with fourmolu
+2be9d6dfaba13a544c2617a544abd7b3cc726d9d

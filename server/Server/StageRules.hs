@@ -14,8 +14,11 @@ import Data.Text qualified as T
 -- stages written in block style are handled.
 addStageRules :: Text -> Text -> Text -> Either Text Text
 addStageRules yaml stage ref = do
-  top <- maybe (Left "family.yaml has no top-level stages: block") Right
-    (findIndex isStages ls)
+  top <-
+    maybe
+      (Left "family.yaml has no top-level stages: block")
+      Right
+      (findIndex isStages ls)
   (atKey, indent) <- maybe (Left notFound) Right (findKey (drop (top + 1) (zip [0 ..] ls)))
   let block = blockLines indent (drop (atKey + 1) (zip [0 ..] ls))
       child = case block of
@@ -33,10 +36,12 @@ addStageRules yaml stage ref = do
   pure (T.intercalate "\n" (take at ls ++ [new] ++ drop at ls))
   where
     ls = T.splitOn "\n" yaml
-    notFound = "couldn't find stage " <> stage
-      <> " in family.yaml (stages written in flow style, { ... }, aren't supported)"
+    notFound =
+      "couldn't find stage "
+        <> stage
+        <> " in family.yaml (stages written in flow style, { ... }, aren't supported)"
 
-    -- ^stages\s*:\s*(#.*)?$
+    -- \^stages\s*:\s*(#.*)?$
     isStages l = case T.stripPrefix "stages" l of
       Just rest -> afterColon rest
       Nothing -> False
@@ -48,18 +53,18 @@ addStageRules yaml stage ref = do
       | Just n <- keyIndent l = Just (k, n)
       | otherwise = findKey rest
 
-    -- ^(\s+)(["']?)STAGE\2\s*:\s*(#.*)?$
+    -- \^(\s+)(["']?)STAGE\2\s*:\s*(#.*)?$
     keyIndent l =
       let (lead, rest) = T.span isSpace l
           quoted q = maybe False afterColon (T.stripPrefix (q <> stage <> q) rest)
-      in if not (T.null lead) && any quoted ["\"", "'", ""] then Just (T.length lead) else Nothing
+      in  if not (T.null lead) && any quoted ["\"", "'", ""] then Just (T.length lead) else Nothing
 
     -- The lines of the stage's block, without blank lines and comments.
     blockLines indent = takeWhile ((> indent) . leading . snd) . filter (not . skipped . snd)
     skipped l = T.null (T.strip l) || "#" `T.isPrefixOf` T.stripStart l
     leading l = T.length l - T.length (T.stripStart l)
 
-    -- ^\s*KEY\s*:
+    -- \^\s*KEY\s*:
     isKey key l = case T.stripPrefix key (T.stripStart l) of
       Just rest -> ":" `T.isPrefixOf` T.stripStart rest
       Nothing -> False
