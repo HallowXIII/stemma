@@ -4,3 +4,8 @@ examples/*/build/
 test/fixtures/*/build/
 examples/*/stemma.typ
 examples/*/dictionary-*.typ
+
+# Shared Claude Code agents and skills (a global ignore of dotfiles
+# would otherwise hide them); personal settings stay local.
+!/.claude/
+/.claude/settings.local.json
