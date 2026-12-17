@@ -1,0 +1,34 @@
+# Formatting for stemma's Haskell, checked by the reviewer agent. See
+# docs/guidelines.md §2. Chosen to stay close to how the code
+# was already written: two-space indent, leading commas, `-- ^` field docs.
+#
+#   fourmolu -i $(git ls-files '*.hs')            # format everything
+#   fourmolu --mode check $(git ls-files '*.hs')  # what CI runs
+#
+# Language extensions come from stemma.cabal, so no -o flags are needed.
+
+indentation: 2
+column-limit: 100
+function-arrows: trailing
+comma-style: leading
+import-export-style: leading
+# Our own grouping (base and libraries, then Stemma, then Server) is kept;
+# imports are sorted within each group.
+import-grouping: preserve
+indent-wheres: true
+record-brace-space: true
+newlines-between-decls: 1
+haddock-style: single-line
+haddock-style-module: single-line
+haddock-location-signature: auto
+let-style: auto
+in-style: left-align
+if-style: indented
+single-constraint-parens: never
+single-deriving-parens: always
+sort-constraints: false
+sort-derived-classes: false
+sort-deriving-clauses: false
+trailing-section-operators: true
+unicode: never
+respectful: true
