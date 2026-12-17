@@ -48,9 +48,7 @@ main = do
   -- Files and output are UTF-8 whatever the locale, which on Windows is a
   -- legacy code page; so is its console, until told otherwise.
   setLocaleEncoding utf8
-#if defined(mingw32_HOST_OS)
-  setConsoleOutputCP 65001
-#endif
+  consoleUtf8
   Opts {..} <- execParser (info (opts <**> helper) (progDesc "Computed etymological lexicons"))
   case optCommand of
     -- Only parses the file, so it works while the project doesn't build.
@@ -154,6 +152,14 @@ writeTypst dir proj stage out force package = do
           putStrLn ("  it reads " <> path <> ", so compile it with typst's --root set to a directory above both")
   built <- doesFileExist (dir </> "build" </> "lexicon.json")
   unless built $ putStrLn "note: the documents read build/lexicon.json; run `stemma build` to write it"
+
+-- | Set the console to UTF-8, which only Windows needs.
+consoleUtf8 :: IO ()
+#if defined(mingw32_HOST_OS)
+consoleUtf8 = setConsoleOutputCP 65001
+#else
+consoleUtf8 = pure ()
+#endif
 
 orDie :: Either [Text] a -> IO a
 orDie = \case
